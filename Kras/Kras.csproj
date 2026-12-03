@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <ApplicationIcon>Kras.ico</ApplicationIcon>
+    <AssemblyTitle>Крас</AssemblyTitle>
+    <Version>0.1.0</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../kras-original.png" LogicalName="Kras.SpriteSheet" />
+    <EmbeddedResource Include="Kras.ico" LogicalName="Kras.Icon" />
+  </ItemGroup>
+</Project>
