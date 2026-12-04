@@ -29,7 +29,7 @@ internal static class Program
 
 internal sealed class DesktopPet : ApplicationContext
 {
-    private const int Padding = 25, EffectX = 174, EffectY = 76;
+    private const int Padding = 48, EffectX = 174, EffectY = 76;
     private const int LargePercent = 130;
     private const double MouseAttentionSeconds = 6, SleepAfter = 70;
     private static readonly Point Face = new(97, 77);
@@ -89,6 +89,8 @@ internal sealed class DesktopPet : ApplicationContext
         foreach (var (act, label) in MenuActs)
             actionsItem.DropDownItems.Add(label, null, (_, _) => Start(act, Time));
         actionsItem.DropDownItems.Add("Перелететь на новое место", null, (_, _) => StartFlight(Time));
+        actionsItem.DropDownItems.Add("Перелететь с кувырком", null, (_, _) => StartFlight(Time, FlightStyle.Somersault));
+        actionsItem.DropDownItems.Add("Перелететь с нырком", null, (_, _) => StartFlight(Time, FlightStyle.Swoop));
         AddSizeOption(PetSize.Small, "Маленький (70%)");
         AddSizeOption(PetSize.Medium, "Средний (100%)");
         AddSizeOption(PetSize.Large, "Большой (130%)");
@@ -288,12 +290,12 @@ internal sealed class DesktopPet : ApplicationContext
         nextActAt = now + Random.Shared.Next(29, 59);
     }
 
-    private void StartFlight(double now)
+    private void StartFlight(double now, FlightStyle? style = null)
     {
         if (quiet || dragging || flight is not null) return;
         var footprint = SpriteFootprint;
         var area = Screen.FromRectangle(new Rectangle(position, footprint)).WorkingArea;
-        var route = Flight.TryCreate(position, area, footprint, now);
+        var route = Flight.TryCreate(position, area, footprint, now, style);
         ScheduleFlight(now);
         if (route is null || now - mouseMovedAt + route.Duration >= SleepAfter) return;
         StopAction();

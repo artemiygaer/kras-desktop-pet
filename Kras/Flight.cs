@@ -1,15 +1,18 @@
 namespace Kras;
 
-internal sealed record Flight(Point Origin, Point Destination, double Started, double AirTime, double Summit)
+internal enum FlightStyle { Glide, Somersault, Swoop }
+
+internal sealed record Flight(Point Origin, Point Destination, double Started, double AirTime, double Summit,
+    FlightStyle Style, double Scale)
 {
-    private const double WindUp = 0.30, Settle = 0.34;
+    private const double WindUp = 0.39, Settle = 0.52;
     private const double Climb = 0.34, Accelerate = 0.25, Brake = 0.32;
 
     private int Facing => Destination.X > Origin.X ? 1 : -1;
-    private Pose Perched => SpriteSheet.Look(Facing > 0 ? 3 : 13);
+    private Pose Body => SpriteSheet.FlightPose(Facing);
     public double Duration => WindUp + AirTime + Settle;
 
-    public static Flight? TryCreate(Point origin, Rectangle area, Size footprint, double now)
+    public static Flight? TryCreate(Point origin, Rectangle area, Size footprint, double now, FlightStyle? requested = null)
     {
         const int Margin = 18;
         int left = area.Left + Margin, right = area.Right - footprint.Width - Margin;
@@ -31,7 +34,17 @@ internal sealed record Flight(Point Origin, Point Destination, double Started, d
         double lift = Math.Clamp(span * 0.19, 62 * scale, 162 * scale);
         double summit = Math.Max(Math.Min(origin.Y, top), Math.Min(origin.Y, y) - lift);
         double airTime = Math.Clamp(1.34 + span / 410.0, 1.94, 3.82);
-        return new Flight(origin, new Point(x, y), now, airTime, summit);
+        var style = requested ?? (random.Next(4) switch
+        {
+            0 => FlightStyle.Somersault,
+            1 => FlightStyle.Swoop,
+            _ => FlightStyle.Glide
+        });
+        if (style == FlightStyle.Somersault && (span < 205 * scale || summit < area.Top + 35 * scale))
+            style = FlightStyle.Swoop;
+
+        if (style == FlightStyle.Somersault) airTime = Math.Max(airTime, 2.45);
+        return new Flight(origin, new Point(x, y), now, airTime, summit, style, scale);
     }
 
     public Point Position(double elapsed)
@@ -41,6 +54,10 @@ internal sealed record Flight(Point Origin, Point Destination, double Started, d
         double y = t < Climb
             ? Mix(Origin.Y, Summit, 1 - Math.Pow(1 - t / Climb, 2.4))
             : Mix(Summit, Destination.Y, Smooth((t - Climb) / (1 - Climb)));
+        if (Style == FlightStyle.Somersault)
+            y -= 13 * Scale * Arc(SomersaultProgress(t));
+        else if (Style == FlightStyle.Swoop)
+            y = Mix(y, Destination.Y, 0.68 * Arc(SwoopProgress(t)));
         return new Point((int)Math.Round(Mix(Origin.X, Destination.X, travel)), (int)Math.Round(y));
     }
 
@@ -49,8 +66,8 @@ internal sealed record Flight(Point Origin, Point Destination, double Started, d
         if (elapsed < WindUp)
         {
             double prep = elapsed / WindUp;
-            return new(Perched, Facing: Facing, Wingbeat: -0.78f,
-                WingSpread: (float)(0.65 * Smooth((prep - 0.38) / 0.62)),
+            return new(Body, Facing: Facing, Wingbeat: -0.78f,
+                WingSpread: (float)(0.76 * Smooth((prep - 0.16) / 0.84)),
                 Tilt: (float)(-6 * Facing * Smooth(prep)), Compression: (float)(0.095 * Math.Sin(Math.PI * prep)));
         }
 
@@ -58,9 +75,10 @@ internal sealed record Flight(Point Origin, Point Destination, double Started, d
         if (airborne >= AirTime)
         {
             double recovery = Math.Clamp((airborne - AirTime) / Settle, 0, 1);
-            return new(Perched, Facing: Facing, Wingbeat: (float)Mix(-0.45, 0.82, Smooth(recovery)),
-                WingSpread: (float)(0.63 * (1 - Smooth(recovery))), Tilt: (float)(-8 * Facing * (1 - Smooth(recovery))),
-                Compression: (float)(0.12 * Math.Sin(Math.PI * recovery) * (1 - recovery)));
+            return new(Body, Facing: Facing, Wingbeat: (float)Mix(-0.19, 0.42, Smooth(recovery)),
+                WingSpread: (float)(0.90 * (1 - Smooth((recovery - 0.08) / 0.92))),
+                Tilt: (float)(-8 * Facing * (1 - Smooth(recovery))),
+                Compression: (float)(0.085 * Arc(recovery) * (1 - recovery)));
         }
 
         double t = airborne / AirTime;
@@ -68,15 +86,33 @@ internal sealed record Flight(Point Origin, Point Destination, double Started, d
         double flare = Smooth((t - 0.76) / 0.24);
         // The wing cycle eases into a glide before the final flare. Pitch follows the flight phase.
         double stroke = Math.Sin(airborne * Math.Tau * 3.1 - 0.89);
-        stroke = Mix(Mix(stroke, 0.09, glide), -0.45, flare);
+        stroke = Mix(Mix(stroke, 0.09, glide), -0.19, flare);
         double lean = Mix(-6, 27 + 6 * glide, Smooth(t / 0.24));
         lean = Mix(lean, -8, flare);
         double lift = 4 * (1 - glide) * (1 - flare) * Smooth(t / 0.08) * stroke;
-        double spread = Mix(Mix(0.65, 1, Smooth(t / 0.1)), 0.63, flare);
-        var pose = t > 0.92 ? Perched : new Pose(Facing > 0 ? 1 : 2, 3);
-        return new(pose, Y: (int)Math.Round(-lift), Facing: Facing, Wingbeat: (float)stroke,
-            WingSpread: (float)spread, Tilt: (float)(Facing * lean));
+        double spread = Mix(Mix(0.76, 1, Smooth(t / 0.1)), 0.90, flare);
+        double tuck = 0;
+        if (Style == FlightStyle.Somersault)
+        {
+            double turn = SomersaultProgress(t);
+            tuck = Arc(turn);
+            lean += 360 * Smooth(turn);
+            spread *= 1 - 0.71 * tuck;
+        }
+        else if (Style == FlightStyle.Swoop)
+        {
+            double dive = SwoopProgress(t);
+            lean += 24 * Math.Sin(dive * Math.Tau);
+            spread *= 1 - 0.20 * Arc(dive);
+        }
+
+        return new(Body, Y: (int)Math.Round(-lift), Facing: Facing, Wingbeat: (float)stroke,
+            WingSpread: (float)spread, Tilt: (float)(Facing * lean), Compression: (float)(0.045 * tuck));
     }
+
+    private static double SomersaultProgress(double t) => Math.Clamp((t - 0.30) / 0.40, 0, 1);
+    private static double SwoopProgress(double t) => Math.Clamp((t - 0.35) / 0.48, 0, 1);
+    private static double Arc(double progress) => Math.Pow(Math.Sin(Math.PI * progress), 2);
 
     private static double HorizontalTravel(double t)
     {

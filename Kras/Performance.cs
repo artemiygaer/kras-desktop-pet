@@ -13,6 +13,7 @@ internal sealed class Performance(Act act, double started, int facing, bool auto
     public int Facing { get; } = facing;
     public bool Automatic { get; } = automatic;
     private const double DozeEntry = 0.78, WakeDuration = 0.54, NapDuration = 4.9;
+    private const double JumpContact = 0.73, SneezeContact = 0.66;
     private static readonly int[] ScarfFrames = [0, 1, 2, 3, 2, 3, 4, 5];
     private static readonly int[] WaveFrames = [0, 1, 2, 2, 1, 2, 3];
     private static readonly int[] CuriousFrames = [0, 1, 2, 3, 4, 4, 5];
@@ -35,7 +36,7 @@ internal sealed class Performance(Act act, double started, int facing, bool auto
     public double Duration => Act switch
     {
         Act.Beak => 0.78, Act.Flame => 1.85, Act.Knock => 1.95, Act.Wave => 1.14,
-        Act.Jump => 0.8, Act.Scarf => 1.54, Act.Doze => Automatic ? double.PositiveInfinity : NapDuration,
+        Act.Jump => 1.00, Act.Scarf => 1.54, Act.Doze => Automatic ? double.PositiveInfinity : NapDuration,
         Act.Wake => WakeDuration, Act.Dance => 2.65,
         Act.Curious => 1.7, Act.Landing => 0.49, Act.Ruffle => 1.42, Act.Sneeze => 1.6,
         Act.Firefly => 2.8, _ => 0
@@ -63,7 +64,7 @@ internal sealed class Performance(Act act, double started, int facing, bool auto
                 return new(new Pose(3, Cell(WaveFrames, t, 0.16)));
             case Act.Jump:
                 return new(new Pose(4, Math.Min((int)(t / 0.15), 4)), 0,
-                    -(int)(13 * Math.Sin(Math.PI * Math.Clamp(t / 0.73, 0, 1))));
+                    -(int)(13 * Math.Sin(Math.PI * Math.Clamp(t / JumpContact, 0, 1))));
             case Act.Scarf:
                 return new(new Pose(7, Cell(ScarfFrames, t, 0.19)));
             case Act.Doze:
@@ -74,21 +75,22 @@ internal sealed class Performance(Act act, double started, int facing, bool auto
             case Act.Wake:
                 return WakingFrame(t);
             case Act.Dance:
+                double momentum = Math.Clamp(Math.Min(t * 5, (Duration - t) * 5), 0, 1);
                 var sway = Math.Sin(t * Math.PI * 2.3);
                 var step = Math.Cos(t * Math.PI * 2.3);
                 return new(new Pose(step > 0 ? 1 : 2, (int)(t * 12) % 8),
-                    (int)(sway * 18), -(int)(Math.Abs(sway) * 7));
+                    (int)(sway * 18 * momentum), -(int)(Math.Abs(sway) * 7 * momentum));
             case Act.Curious:
                 return new(new Pose(8, Cell(CuriousFrames, t, 0.24)));
             case Act.Landing:
-                return new(new Pose(4, t < 0.08 ? 3 : 4), 0, (int)(Pulse(t, 0.12, 0.12) * 4));
+                return new(new Pose(0, 0), Compression: 0.075f * Pulse(t, 0.10, 0.10));
             case Act.Ruffle:
                 float shake = (float)(Math.Sin(t * Math.Tau * 8) * Pulse(t, 0.54, 0.4));
                 return new(new Pose(4, t < 0.26 ? 1 : t < 0.94 ? 2 : 4),
                     X: (int)(shake * 10), Y: -(int)(Math.Abs(shake) * 5));
             case Act.Sneeze:
                 if (t < 0.59) return new(new Pose(8, t < 0.25 ? 1 : 2), 0, -(int)(5 * Pulse(t, 0.5, 0.24)));
-                float sneeze = Pulse(t, 0.66, 0.14);
+                float sneeze = Pulse(t, SneezeContact, 0.14);
                 return sneeze > 0.15 ? new(Profile, Facing * (int)(sneeze * 9), 0, Facing, sneeze) :
                     new(new Pose(t < 0.95 ? 8 : 0, t < 0.95 ? 5 : 0));
             case Act.Firefly:
@@ -128,10 +130,10 @@ internal sealed class Performance(Act act, double started, int facing, bool auto
                 if (t >= 0.46) DrawCrack(g, t - 0.46);
                 break;
             case Act.Jump:
-                if (t >= 0.55) DrawSparks(g, new(96, 199), t - 0.55, 0.25, 10, 50);
+                DrawSparks(g, SpriteSheet.Feet, t - JumpContact, 0.25, 10, 50);
                 break;
             case Act.Landing:
-                DrawSparks(g, new(96, 199), t, 0.46, 12, 58);
+                DrawSparks(g, SpriteSheet.Feet, t, 0.46, 12, 58);
                 break;
             case Act.Doze:
                 DrawSleep(g, t);
@@ -150,12 +152,27 @@ internal sealed class Performance(Act act, double started, int facing, bool auto
                 DrawFeathers(g, t - 0.32);
                 break;
             case Act.Sneeze:
-                var beak = BeakOrigin(Facing);
-                DrawSparks(g, new(beak.X + Facing * 18, beak.Y), t - 0.63, 0.55, 9, 54);
+                DrawSneeze(g, t - SneezeContact);
                 break;
             case Act.Firefly:
                 DrawFirefly(g, t);
                 break;
+        }
+    }
+
+    private void DrawSneeze(Graphics graphics, double t)
+    {
+        var beak = BeakOrigin(Facing);
+        for (int i = 0; i < 7; i++)
+        {
+            double age = (t - i * 0.021) / 0.53;
+            if (age < 0 || age >= 1) continue;
+            float distance = (float)((1 - Math.Pow(1 - age, 2)) * (30 + Noise(i, 3) * 42));
+            float x = beak.X + Facing * (9 + distance);
+            float y = beak.Y + (float)((Noise(i, 4) - 0.53) * 36 * age - 12 * age * age);
+            float radius = (float)(4 + age * 10);
+            int alpha = (int)(145 * Math.Min(age * 8, 1 - age));
+            FlameEffect.Glow(graphics, x, y, radius, radius * 0.78f, Color.FromArgb(alpha, 238, 224, 206));
         }
     }
 

@@ -1,5 +1,4 @@
 using System.Drawing.Imaging;
-using System.Drawing.Drawing2D;
 using System.Reflection;
 
 namespace Kras;
@@ -15,7 +14,7 @@ internal sealed class SpriteSheet : IDisposable
     private static readonly int[] Columns = [6, 8, 8, 4, 5, 8, 6, 6, 6, 8, 8];
     private readonly Bitmap[][] frames;
     private readonly Bitmap[] nearGaze;
-    private readonly Bitmap wing;
+    private readonly FlightSprite flightRight, flightLeft;
 
     public SpriteSheet()
     {
@@ -36,14 +35,8 @@ internal sealed class SpriteSheet : IDisposable
             return frame;
         }).ToArray();
 
-        wing = new Bitmap(52, 86, PixelFormat.Format32bppPArgb);
-        using var graphics = Graphics.FromImage(wing);
-        using var cut = new GraphicsPath();
-        // Isolate the raised wing from the wave pose while keeping its feather highlights.
-        cut.AddPolygon([new Point(9, 39), new(17, 26), new(19, 0), new(52, 0), new(52, 86),
-            new(11, 86), new(5, 65), new(0, 59), new(8, 51)]);
-        graphics.SetClip(cut);
-        graphics.DrawImageUnscaled(frames[3][2], -110, -53);
+        flightRight = new FlightSprite(Frame(FlightPose(1)), facing: 1);
+        flightLeft = new FlightSprite(Frame(FlightPose(-1)), facing: -1);
     }
 
     public static Stream Resource(string name) =>
@@ -69,28 +62,15 @@ internal sealed class SpriteSheet : IDisposable
         graphics.TranslateTransform(96, 118);
         graphics.RotateTransform(frame.Tilt);
         graphics.TranslateTransform(-96, -118);
-        var facing = frame.Facing;
         if (frame.WingSpread > 0.02f)
-            DrawWing(graphics, 96 + facing * 9, 108, facing, 16, frame.Wingbeat, frame.WingSpread * 0.98f);
-        graphics.DrawImage(Frame(frame.Pose), CellBounds, CellBounds, GraphicsUnit.Pixel);
-        if (frame.WingSpread > 0.02f)
-            DrawWing(graphics, 96 - facing * 17, 119, -facing, 34, frame.Wingbeat, frame.WingSpread * 1.53f);
-        graphics.Restore(state);
-    }
-
-    private void DrawWing(Graphics graphics, int x, int y, int side, float restAngle, float stroke, float size)
-    {
-        var state = graphics.Save();
-        graphics.TranslateTransform(x, y);
-        graphics.ScaleTransform(side, 1);
-        graphics.RotateTransform(restAngle + stroke * 60);
-        graphics.ScaleTransform(size * (0.98f - 0.25f * Math.Abs(stroke)), size);
-        graphics.DrawImage(wing, new Rectangle(-15, -56, wing.Width, wing.Height),
-            new Rectangle(Point.Empty, wing.Size), GraphicsUnit.Pixel);
+            (frame.Facing > 0 ? flightRight : flightLeft).Draw(graphics, frame.WingSpread, frame.Wingbeat);
+        else
+            graphics.DrawImage(Frame(frame.Pose), CellBounds, CellBounds, GraphicsUnit.Pixel);
         graphics.Restore(state);
     }
 
     public static Pose Look(int direction) => new(9 + direction / 8, direction % 8);
+    public static Pose FlightPose(int facing) => Look(facing > 0 ? 4 : 12);
 
     private static void ShiftPupil(Bitmap source, Bitmap frame, Point center, int radius, float dx, float dy)
     {
@@ -117,7 +97,8 @@ internal sealed class SpriteSheet : IDisposable
 
     public void Dispose()
     {
-        wing.Dispose();
+        flightRight.Dispose();
+        flightLeft.Dispose();
         foreach (var frame in frames.SelectMany(row => row).Concat(nearGaze))
             frame.Dispose();
     }
