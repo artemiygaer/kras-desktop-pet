@@ -31,6 +31,9 @@ internal sealed class FlameEffect : IDisposable
         DrawSmoke(graphics, age);
         if (age < BreathLength + Width / FlowSpeed)
         {
+            int reflectedLight = (int)(111 * Smooth(age / 0.13) * Smooth((BreathLength - age) / 0.19));
+            if (reflectedLight > 0)
+                Glow(graphics, -11, 0, 24, 17, Color.FromArgb(reflectedLight, 255, 158, 69));
             PaintPlume(age);
             graphics.DrawImage(plume, new Rectangle(-MouthX, -MouthY, Width, Height),
                 new Rectangle(0, 0, Width, Height), GraphicsUnit.Pixel);

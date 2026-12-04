@@ -66,11 +66,12 @@ internal sealed class DesktopPet : ApplicationContext
     private PetFrame? drawnFrame;
     private Performance? performance;
     private Flight? flight;
+    private GroundWalk? walk;
     private Act? lastAutomatic;
     private PetSize petSize;
-    private bool quiet, dragging, farGaze, physicalMouseMotion, playedFirst, playedSecond;
+    private bool quiet, dragging, farGaze, physicalMouseMotion;
     private bool disposing;
-    private int direction;
+    private int direction, nextSound;
     private double angle, blinkAt, nextActAt, nextReadingSample, idleSeconds, lastTick;
     private double mouseMovedAt, nextLookAt, nextFireflyAt, nextFlightAt;
 
@@ -91,6 +92,10 @@ internal sealed class DesktopPet : ApplicationContext
         actionsItem.DropDownItems.Add("Перелететь на новое место", null, (_, _) => StartFlight(Time));
         actionsItem.DropDownItems.Add("Перелететь с кувырком", null, (_, _) => StartFlight(Time, FlightStyle.Somersault));
         actionsItem.DropDownItems.Add("Перелететь с нырком", null, (_, _) => StartFlight(Time, FlightStyle.Swoop));
+        actionsItem.DropDownItems.Add("Прогуляться", null, (_, _) => StartWalk(Time, forage: false));
+        actionsItem.DropDownItems.Add("Поискать зёрнышки", null, (_, _) => StartWalk(Time, forage: true));
+        actionsItem.DropDownItems.Add("Достать червячка", null, (_, _) => Start(Act.Worm, Time));
+        actionsItem.DropDownItems.Add("Взмахнуть сияющими крыльями", null, (_, _) => Start(Act.WingGlow, Time));
         AddSizeOption(PetSize.Small, "Маленький (70%)");
         AddSizeOption(PetSize.Medium, "Средний (100%)");
         AddSizeOption(PetSize.Large, "Большой (130%)");
@@ -132,6 +137,7 @@ internal sealed class DesktopPet : ApplicationContext
     private double Time => clock.Elapsed.TotalSeconds;
     private int SizePercent => petSize switch { PetSize.Small => 70, PetSize.Large => LargePercent, _ => 100 };
     private Size SpriteFootprint => ScaleSize(SpriteSheet.Size, SizePercent);
+    private bool Moving => flight is not null || walk is not null;
 
     private int Scale(int length) => Scale(length, SizePercent);
     private Point Scale(Point offset) => new(Scale(offset.X), Scale(offset.Y));
@@ -144,8 +150,8 @@ internal sealed class DesktopPet : ApplicationContext
         var dt = Math.Clamp(now - lastTick, 0.002, 0.1);
         lastTick = now;
         var cursor = Cursor.Position;
-        // Moving the layered window can generate synthetic cursor updates. Raw motion keeps real input during flight.
-        if (cursor != lastCursor && (flight is null || physicalMouseMotion))
+        // Moving the layered window can generate synthetic cursor updates. Raw motion keeps real input during travel.
+        if (cursor != lastCursor && (!Moving || physicalMouseMotion))
         {
             lastCursor = cursor;
             mouseMovedAt = now;
@@ -166,7 +172,7 @@ internal sealed class DesktopPet : ApplicationContext
         {
             nextReadingSample = now + 0.9;
             idleSeconds = ReadingWatcher.InputIdleSeconds();
-            if (!dragging && flight is null) position = FitOnScreen(position);
+            if (!dragging && !Moving) position = FitOnScreen(position);
             if (!quiet) reading.Sample(now, idleSeconds);
         }
 
@@ -181,11 +187,23 @@ internal sealed class DesktopPet : ApplicationContext
             }
 
             flight = null;
-            position = FitOnScreen(activeFlight.Destination);
-            nextLookAt = 0;
-            ScheduleFlight(now);
-            nextActAt = Math.Max(nextActAt, now + 2);
-            Save();
+            FinishMove(activeFlight.Destination, now);
+        }
+
+        if (walk is { } activeWalk)
+        {
+            double elapsedWalk = now - activeWalk.Started;
+            if (elapsedWalk < activeWalk.Duration)
+            {
+                position = activeWalk.Position(elapsedWalk);
+                Redraw(activeWalk.Frame(elapsedWalk));
+                if (activeWalk.Forage && elapsedWalk >= activeWalk.TravelTime - 0.65)
+                    PaintEffect(g => activeWalk.DrawEffect(g, elapsedWalk, position, SizePercent / 100.0));
+                return;
+            }
+
+            walk = null;
+            FinishMove(activeWalk.Destination, now);
         }
 
         if (mouseIdleFor >= SleepAfter && !dragging)
@@ -210,40 +228,47 @@ internal sealed class DesktopPet : ApplicationContext
         if (!quiet && !dragging && performance is null && !menu.Visible)
             PickAction(now, mouseIdle, cursor);
 
-        if (flight is not null) return;
+        if (Moving) return;
 
         if (performance is not { } act)
         {
-            Redraw(TrackGaze(cursor, mouseIdle && !dragging, dt, now));
+            var gaze = TrackGaze(cursor, mouseIdle && !dragging, dt, now);
+            if (mouseIdle && !quiet && !dragging)
+                gaze = gaze with { Compression = (float)(Math.Round(2.5 * (1 - Math.Cos(now * Math.Tau / 3.2))) * 0.0025) };
+            Redraw(gaze);
             return;
         }
 
         double elapsed = now - act.Started;
         var frame = act.Frame(elapsed);
         Redraw(frame);
-        switch (act.Act)
+        var cues = act.SoundCues;
+        if (nextSound < cues.Length && elapsed >= cues[nextSound])
         {
-            case Act.Beak:
-                if (!playedFirst && elapsed >= 0.24) { playedFirst = true; sound.Play(false); }
-                if (!playedSecond && elapsed >= 0.52) { playedSecond = true; sound.Play(false); }
-                break;
-            case Act.Knock:
-                if (!playedFirst && elapsed >= 0.46) { playedFirst = true; sound.Play(true); }
-                break;
+            nextSound++;
+            sound.Play(act.Act != Act.Beak);
         }
 
         if (quiet || act.Act is Act.Beak or Act.Wave or Act.Scarf or Act.Wake)
             return;
 
-        var effectOffset = new Point(Scale(EffectX), Scale(EffectY));
-        effects.Paint(position - new Size(effectOffset), ScaleSize(EffectsCanvas, SizePercent), graphics =>
+        PaintEffect(graphics =>
         {
-            graphics.TranslateTransform(effectOffset.X, effectOffset.Y);
-            graphics.ScaleTransform(SizePercent / 100f, SizePercent / 100f);
             if (act.Act == Act.Flame)
                 flame.Draw(graphics, elapsed, act.Facing, frame.X);
             else
                 act.DrawEffect(graphics, elapsed);
+        });
+    }
+
+    private void PaintEffect(Action<Graphics> draw)
+    {
+        var offset = new Point(Scale(EffectX), Scale(EffectY));
+        effects.Paint(position - new Size(offset), ScaleSize(EffectsCanvas, SizePercent), graphics =>
+        {
+            graphics.TranslateTransform(offset.X, offset.Y);
+            graphics.ScaleTransform(SizePercent / 100f, SizePercent / 100f);
+            draw(graphics);
         });
     }
 
@@ -265,6 +290,13 @@ internal sealed class DesktopPet : ApplicationContext
         }
         else if (now >= nextActAt && idleSeconds < 60)
         {
+            int choice = Random.Shared.Next(6);
+            if (choice < 2 && StartWalk(now, forage: choice == 1)) return;
+            if (choice == 2)
+            {
+                Start(Random.Shared.Next(2) == 0 ? Act.WingGlow : Act.Worm, now);
+                return;
+            }
             Act next;
             do { next = Spontaneous[Random.Shared.Next(Spontaneous.Length)]; }
             while (next == lastAutomatic);
@@ -276,23 +308,17 @@ internal sealed class DesktopPet : ApplicationContext
     private void Start(Act act, double now, bool automatic = false)
     {
         if (quiet || dragging) return;
-        var interruptedFlight = flight is not null;
+        var interruptedMove = Moving;
         StopAction();
-        if (interruptedFlight)
-        {
-            position = FitOnScreen(position);
-            nextLookAt = 0;
-            ScheduleFlight(now);
-            Save();
-        }
-        playedFirst = playedSecond = false;
+        if (interruptedMove) FinishMove(position, now);
+        nextSound = 0;
         performance = new Performance(act, now, DirectionForEffect(act, now - mouseMovedAt < MouseAttentionSeconds), automatic);
         nextActAt = now + Random.Shared.Next(29, 59);
     }
 
     private void StartFlight(double now, FlightStyle? style = null)
     {
-        if (quiet || dragging || flight is not null) return;
+        if (quiet || dragging || Moving) return;
         var footprint = SpriteFootprint;
         var area = Screen.FromRectangle(new Rectangle(position, footprint)).WorkingArea;
         var route = Flight.TryCreate(position, area, footprint, now, style);
@@ -302,12 +328,36 @@ internal sealed class DesktopPet : ApplicationContext
         flight = route;
     }
 
+    private bool StartWalk(double now, bool forage)
+    {
+        if (quiet || dragging || Moving) return false;
+        var footprint = SpriteFootprint;
+        var area = Screen.FromRectangle(new Rectangle(position, footprint)).WorkingArea;
+        var route = GroundWalk.TryCreate(position, area, footprint, now, forage);
+        if (route is null || now - mouseMovedAt + route.Duration >= SleepAfter) return false;
+        StopAction();
+        walk = route;
+        nextActAt = now + Random.Shared.Next(24, 43);
+        return true;
+    }
+
+    private void FinishMove(Point destination, double now)
+    {
+        position = FitOnScreen(destination);
+        effects.Hide();
+        nextLookAt = 0;
+        ScheduleFlight(now);
+        nextActAt = Math.Max(nextActAt, now + 2);
+        Save();
+    }
+
     private void ScheduleFlight(double now) => nextFlightAt = now + Random.Shared.Next(22, 35);
 
     private void StopAction()
     {
         performance = null;
         flight = null;
+        walk = null;
         effects.Hide();
         sound.Stop();
     }
@@ -388,6 +438,8 @@ internal sealed class DesktopPet : ApplicationContext
         var padding = Scale(Padding);
         pet.Paint(new Point(position.X - padding, position.Y - padding), ScaleSize(PetCanvas, SizePercent), graphics =>
         {
+            if (SizePercent > 100)
+                graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
             graphics.TranslateTransform(padding, padding);
             graphics.ScaleTransform(SizePercent / 100f, SizePercent / 100f);
             graphics.TranslateTransform(frame.X, frame.Y);
@@ -492,7 +544,7 @@ internal sealed class DesktopPet : ApplicationContext
             option.Checked = Equals(option.Tag, petSize);
     }
 
-    private void Save() => new PetSettings(flight?.Origin ?? position, quiet, petSize).Save();
+    private void Save() => new PetSettings(flight?.Origin ?? walk?.Origin ?? position, quiet, petSize).Save();
 
     protected override void Dispose(bool disposing)
     {

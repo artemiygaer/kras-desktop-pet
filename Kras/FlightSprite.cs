@@ -1,3 +1,4 @@
+using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 
 namespace Kras;
@@ -18,12 +19,12 @@ internal sealed class FlightSprite : IDisposable
         body = (Bitmap)pose.Clone();
         left = new Bitmap(Cell.Width, Cell.Height, PixelFormat.Format32bppArgb);
         right = new Bitmap(Cell.Width, Cell.Height, PixelFormat.Format32bppArgb);
+        leftShoulder = Shoulder(facing, -1);
+        rightShoulder = Shoulder(facing, 1);
 
         // Separate the feather plates on the parked pose along their inner seams.
         if (facing > 0)
         {
-            leftShoulder = new Point(60, 127);
-            rightShoulder = new Point(129, 126);
             SeparateWing(pose, left, -1, [new(53, 112), new(69, 120), new(73, 127),
                 new(67, 140), new(63, 154), new(62, 165), new(60, 179)]);
             SeparateWing(pose, right, 1, [new(130, 112), new(123, 120), new(121, 127),
@@ -31,8 +32,6 @@ internal sealed class FlightSprite : IDisposable
         }
         else
         {
-            leftShoulder = new Point(62, 130);
-            rightShoulder = new Point(129, 130);
             SeparateWing(pose, left, -1, [new(53, 114), new(65, 122), new(73, 130),
                 new(67, 141), new(64, 154), new(62, 169), new(59, 180)]);
             SeparateWing(pose, right, 1, [new(132, 114), new(124, 122), new(121, 130),
@@ -91,21 +90,55 @@ internal sealed class FlightSprite : IDisposable
         float opening, float stroke, float perspective)
     {
         var state = graphics.Save();
-        graphics.TranslateTransform(shoulder.X, shoulder.Y);
-        graphics.RotateTransform(-side * opening * perspective * (72 + 43 * stroke));
-        graphics.ScaleTransform(1 + opening * (0.18f - 0.13f * Math.Abs(stroke)), 1 + opening * 0.18f);
-        graphics.TranslateTransform(-shoulder.X, -shoulder.Y);
+        using var root = WingTransform(shoulder, side, opening, stroke, perspective);
+        graphics.MultiplyTransform(root);
 
         // The elbow bends separately from the shoulder. The two feather layers overlap at the joint.
-        var elbow = new Point(shoulder.X + side * 8, 148);
         var upper = graphics.Save();
-        graphics.TranslateTransform(elbow.X, elbow.Y);
-        graphics.RotateTransform(-side * opening * perspective * (10 + 16 * stroke));
-        graphics.TranslateTransform(-elbow.X, -elbow.Y);
+        using var feathers = FeatherTransform(shoulder, side, opening, stroke, perspective);
+        graphics.MultiplyTransform(feathers);
         graphics.DrawImage(wing, FlightFeathers, FlightFeathers, GraphicsUnit.Pixel);
         graphics.Restore(upper);
         graphics.DrawImage(wing, Coverts, Coverts, GraphicsUnit.Pixel);
         graphics.Restore(state);
+    }
+
+    public static PointF Tip(int facing, int side, float opening, float stroke)
+    {
+        var shoulder = Shoulder(facing, side);
+        float perspective = side == facing ? 0.79f : 1;
+        using var root = WingTransform(shoulder, side, opening, stroke, perspective);
+        using var feathers = FeatherTransform(shoulder, side, opening, stroke, perspective);
+        PointF[] tip = [new(shoulder.X + side * 9, 174)];
+        feathers.TransformPoints(tip);
+        root.TransformPoints(tip);
+        return tip[0];
+    }
+
+    private static Point Shoulder(int facing, int side) => (facing, side) switch
+    {
+        (1, -1) => new(60, 127), (1, 1) => new(129, 126),
+        (-1, -1) => new(62, 130), _ => new(129, 130)
+    };
+
+    private static Matrix WingTransform(Point shoulder, int side, float opening, float stroke, float perspective)
+    {
+        var matrix = new Matrix();
+        matrix.Translate(shoulder.X, shoulder.Y);
+        matrix.Rotate(-side * opening * perspective * (72 + 43 * stroke));
+        matrix.Scale(1 + opening * (0.18f - 0.13f * Math.Abs(stroke)), 1 + opening * 0.18f);
+        matrix.Translate(-shoulder.X, -shoulder.Y);
+        return matrix;
+    }
+
+    private static Matrix FeatherTransform(Point shoulder, int side, float opening, float stroke, float perspective)
+    {
+        var matrix = new Matrix();
+        var elbow = new Point(shoulder.X + side * 8, 148);
+        matrix.Translate(elbow.X, elbow.Y);
+        matrix.Rotate(-side * opening * perspective * (10 + 16 * stroke));
+        matrix.Translate(-elbow.X, -elbow.Y);
+        return matrix;
     }
 
     public void Dispose()

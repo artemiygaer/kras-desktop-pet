@@ -2,11 +2,11 @@ using System.Drawing.Drawing2D;
 
 namespace Kras;
 
-internal enum Act { Beak, Flame, Knock, Wave, Jump, Scarf, Doze, Wake, Dance, Curious, Landing, Ruffle, Sneeze, Firefly }
+internal enum Act { Beak, Flame, Knock, Wave, Jump, Scarf, Doze, Wake, Dance, Curious, Landing, Ruffle, Sneeze, Firefly, Worm, WingGlow }
 internal readonly record struct PetFrame(Pose Pose, int X = 0, int Y = 0, int Facing = 1, float Beak = 0,
-    float Wingbeat = 0, float WingSpread = 0, float Tilt = 0, float Compression = 0);
+    float Wingbeat = 0, float WingSpread = 0, float Tilt = 0, float Compression = 0, bool FeetPivot = false);
 
-internal sealed class Performance(Act act, double started, int facing, bool automatic)
+internal sealed partial class Performance(Act act, double started, int facing, bool automatic)
 {
     public Act Act { get; } = act;
     public double Started { get; } = started;
@@ -39,7 +39,7 @@ internal sealed class Performance(Act act, double started, int facing, bool auto
         Act.Jump => 1.00, Act.Scarf => 1.54, Act.Doze => Automatic ? double.PositiveInfinity : NapDuration,
         Act.Wake => WakeDuration, Act.Dance => 2.65,
         Act.Curious => 1.7, Act.Landing => 0.49, Act.Ruffle => 1.42, Act.Sneeze => 1.6,
-        Act.Firefly => 2.8, _ => 0
+        Act.Firefly => 2.8, Act.Worm => 4.65, Act.WingGlow => 3.28, _ => 0
     };
 
     private Pose Profile => SpriteSheet.Look(Facing > 0 ? 4 : 12);
@@ -78,8 +78,8 @@ internal sealed class Performance(Act act, double started, int facing, bool auto
                 double momentum = Math.Clamp(Math.Min(t * 5, (Duration - t) * 5), 0, 1);
                 var sway = Math.Sin(t * Math.PI * 2.3);
                 var step = Math.Cos(t * Math.PI * 2.3);
-                return new(new Pose(step > 0 ? 1 : 2, (int)(t * 12) % 8),
-                    (int)(sway * 18 * momentum), -(int)(Math.Abs(sway) * 7 * momentum));
+                var dance = SpriteSheet.Step(step > 0 ? 1 : -1, (int)(t * 12) % 8);
+                return dance with { X = (int)(sway * 18 * momentum), Y = dance.Y - (int)(Math.Abs(sway) * 7 * momentum) };
             case Act.Curious:
                 return new(new Pose(8, Cell(CuriousFrames, t, 0.24)));
             case Act.Landing:
@@ -98,6 +98,10 @@ internal sealed class Performance(Act act, double started, int facing, bool auto
                 var look = Math.Atan2(target.X - 97, 77 - target.Y);
                 if (t > 2.24) return new(new Pose(8, t < 2.53 ? 4 : 5));
                 return new(SpriteSheet.Look(((int)Math.Round(look * 8 / Math.PI) + 16) % 16));
+            case Act.Worm:
+                return WormFrame(t);
+            case Act.WingGlow:
+                return GlowFrame(t);
             default:
                 return new(new Pose(0, 0));
         }
@@ -139,10 +143,13 @@ internal sealed class Performance(Act act, double started, int facing, bool auto
                 DrawSleep(g, t);
                 break;
             case Act.Dance:
+                var dance = Frame(t);
                 for (int i = 0; i < 4; i++)
                 {
                     var age = (t + i * 0.28) % 0.85;
-                    DrawSparks(g, new PointF(95 + (i % 2 == 0 ? 43 : -43), 123 + i * 13), age, 0.61, 3, 44);
+                    float fade = (float)Math.Min(Smooth(t / 0.25), Smooth((Duration - t) / 0.32));
+                    DrawSparks(g, new PointF(95 + dance.X + (i % 2 == 0 ? 43 : -43), 123 + dance.Y + i * 13),
+                        age, 0.61, 3, 44, fade);
                 }
                 break;
             case Act.Curious:
@@ -156,6 +163,12 @@ internal sealed class Performance(Act act, double started, int facing, bool auto
                 break;
             case Act.Firefly:
                 DrawFirefly(g, t);
+                break;
+            case Act.Worm:
+                DrawWormScene(g, t);
+                break;
+            case Act.WingGlow:
+                DrawWingGlow(g, t);
                 break;
         }
     }
@@ -292,7 +305,7 @@ internal sealed class Performance(Act act, double started, int facing, bool auto
         g.FillEllipse(ink, 151.3f, 47, 3.4f, 3.4f);
     }
 
-    private static void DrawSparks(Graphics g, PointF center, double age, double duration, int count, float speed)
+    private static void DrawSparks(Graphics g, PointF center, double age, double duration, int count, float speed, float strength = 1)
     {
         if (age < 0 || age > duration) return;
         var step = (float)(age / duration);
@@ -303,7 +316,7 @@ internal sealed class Performance(Act act, double started, int facing, bool auto
             var x = center.X + (float)Math.Cos(angle) * distance;
             var y = center.Y + (float)Math.Sin(angle) * distance * 0.47f;
             var size = (float)((2 + 3 * Noise(i, 9)) * (1 - step * 0.55));
-            using var ink = new SolidBrush(Color.FromArgb((int)(230 * (1 - step)), 255,
+            using var ink = new SolidBrush(Color.FromArgb((int)(230 * strength * (1 - step)), 255,
                 i % 3 == 0 ? 162 : 221, i % 5 == 0 ? 185 : 99));
             Star(g, ink, x, y, size, size * 0.34f);
         }
@@ -331,4 +344,10 @@ internal sealed class Performance(Act act, double started, int facing, bool auto
 
     private static int Cell(int[] cells, double t, double step) =>
         cells[Math.Clamp((int)(t / step), 0, cells.Length - 1)];
+
+    private static double Smooth(double t)
+    {
+        t = Math.Clamp(t, 0, 1);
+        return t * t * (3 - 2 * t);
+    }
 }

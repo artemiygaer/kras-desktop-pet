@@ -12,6 +12,8 @@ internal sealed class SpriteSheet : IDisposable
     public static readonly Point Feet = new(96, 201);
     private static readonly Rectangle CellBounds = new(Point.Empty, Size);
     private static readonly int[] Columns = [6, 8, 8, 4, 5, 8, 6, 6, 6, 8, 8];
+    private static readonly int[] RightStepRise = [2, 2, 9, 2, 0, 0, 2, 7];
+    private static readonly int[] LeftStepRise = [2, 1, 13, 13, 0, 0, 5, 2];
     private readonly Bitmap[][] frames;
     private readonly Bitmap[] nearGaze;
     private readonly FlightSprite flightRight, flightLeft;
@@ -55,6 +57,19 @@ internal sealed class SpriteSheet : IDisposable
             return;
         }
 
+        if (frame.FeetPivot)
+        {
+            var foot = FeedingPivot(frame.Facing);
+            var bend = graphics.Save();
+            graphics.TranslateTransform(foot.X, foot.Y);
+            graphics.ScaleTransform(FeedingWidth(frame.Tilt), 1);
+            graphics.RotateTransform(frame.Tilt);
+            graphics.TranslateTransform(-foot.X, -foot.Y);
+            graphics.DrawImage(Frame(frame.Pose), CellBounds, CellBounds, GraphicsUnit.Pixel);
+            graphics.Restore(bend);
+            return;
+        }
+
         var state = graphics.Save();
         graphics.TranslateTransform(Feet.X, Feet.Y);
         graphics.ScaleTransform(1 + frame.Compression * 0.28f, 1 - frame.Compression);
@@ -71,6 +86,12 @@ internal sealed class SpriteSheet : IDisposable
 
     public static Pose Look(int direction) => new(9 + direction / 8, direction % 8);
     public static Pose FlightPose(int facing) => Look(facing > 0 ? 4 : 12);
+    public static Point FeedingPivot(int facing) => new(Feet.X + facing * 10, Feet.Y - 1);
+    public static float FeedingWidth(float tilt) => 1 - 0.28f * Math.Abs(tilt) / 70;
+
+    public static PetFrame Step(int facing, int step) => facing > 0
+        ? new(new Pose(1, step), Y: RightStepRise[step], Facing: facing)
+        : new(new Pose(2, step), Y: LeftStepRise[step], Facing: facing);
 
     private static void ShiftPupil(Bitmap source, Bitmap frame, Point center, int radius, float dx, float dy)
     {
