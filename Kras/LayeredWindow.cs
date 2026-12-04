@@ -11,9 +11,10 @@ internal sealed class LayeredWindow : NativeWindow, IDisposable
     private const int Topmost = 0x00000008, Transparent = 0x00000020;
     private const int ToolWindow = 0x00000080, Layered = 0x00080000, NoActivate = 0x08000000;
     private const int MouseActivate = 0x0021, LeftDown = 0x0201, LeftUp = 0x0202;
-    private const int RightUp = 0x0205, CaptureChanged = 0x0215;
+    private const int RightUp = 0x0205, CaptureChanged = 0x0215, RawInput = 0x00ff;
+    private const uint InputSink = 0x0100, ReadRawInput = 0x10000003;
+    private const ushort AbsoluteMotion = 0x0001;
 
-    private readonly Size size;
     private readonly IntPtr dc, dib, originalBitmap;
     private readonly Bitmap bitmap;
     private readonly Graphics canvas;
@@ -22,10 +23,10 @@ internal sealed class LayeredWindow : NativeWindow, IDisposable
     public event Action? Grabbed;
     public event Action? Released;
     public event Action? MenuRequested;
+    public event Action? MouseMotion;
 
     public LayeredWindow(string title, Size size, bool passThrough = false)
     {
-        this.size = size;
         CreateHandle(new CreateParams
         {
             Caption = title, Style = Popup, Width = size.Width, Height = size.Height,
@@ -60,7 +61,13 @@ internal sealed class LayeredWindow : NativeWindow, IDisposable
         }
     }
 
-    public void Paint(Point position, Action<Graphics> draw)
+    public void ObserveMouseMotion()
+    {
+        var mouse = new Native.RawInputDevice { UsagePage = 1, Usage = 2, Flags = InputSink, Target = Handle };
+        Native.RegisterRawInputDevices(ref mouse, 1, (uint)Marshal.SizeOf<Native.RawInputDevice>());
+    }
+
+    public void Paint(Point position, Size dimensions, Action<Graphics> draw)
     {
         canvas.Clear(Color.Transparent);
         var state = canvas.Save();
@@ -69,7 +76,6 @@ internal sealed class LayeredWindow : NativeWindow, IDisposable
         canvas.Flush(FlushIntention.Sync);
 
         var source = Point.Empty;
-        var dimensions = size;
         var blend = new Native.BlendFunction { ConstantAlpha = 255, AlphaFormat = 1 };
         if (!Native.UpdateLayeredWindow(Handle, IntPtr.Zero, ref position, ref dimensions, dc, ref source, 0, ref blend, 2))
             throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -112,6 +118,14 @@ internal sealed class LayeredWindow : NativeWindow, IDisposable
             case RightUp:
                 MenuRequested?.Invoke();
                 return;
+            case RawInput:
+                uint size = (uint)Marshal.SizeOf<Native.RawMouseInput>();
+                uint headerSize = (uint)Marshal.SizeOf<Native.RawInputHeader>();
+                if (Native.GetRawInputData(message.LParam, ReadRawInput, out var input, ref size, headerSize) == size &&
+                    input.Header.Type == 0 && input.Header.Device != IntPtr.Zero &&
+                    ((input.Mouse.Flags & AbsoluteMotion) != 0 || input.Mouse.X != 0 || input.Mouse.Y != 0))
+                    MouseMotion?.Invoke();
+                break;
         }
 
         base.WndProc(ref message);
@@ -131,6 +145,42 @@ internal sealed class LayeredWindow : NativeWindow, IDisposable
 
 internal static class Native
 {
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct RawInputDevice
+    {
+        public ushort UsagePage, Usage;
+        public uint Flags;
+        public IntPtr Target;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct RawInputHeader
+    {
+        public uint Type, Size;
+        public IntPtr Device, WParam;
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 24)]
+    internal struct RawMouse
+    {
+        [FieldOffset(0)] public ushort Flags;
+        [FieldOffset(12)] public int X;
+        [FieldOffset(16)] public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct RawMouseInput
+    {
+        public RawInputHeader Header;
+        public RawMouse Mouse;
+    }
+
+    [DllImport("user32.dll")]
+    internal static extern bool RegisterRawInputDevices(ref RawInputDevice devices, uint count, uint size);
+
+    [DllImport("user32.dll")]
+    internal static extern uint GetRawInputData(IntPtr handle, uint command, out RawMouseInput data, ref uint size, uint headerSize);
+
     [StructLayout(LayoutKind.Sequential)]
     internal struct BitmapInfo
     {

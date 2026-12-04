@@ -32,7 +32,8 @@ internal sealed class FlameEffect : IDisposable
         if (age < BreathLength + Width / FlowSpeed)
         {
             PaintPlume(age);
-            graphics.DrawImageUnscaled(plume, -MouthX, -MouthY);
+            graphics.DrawImage(plume, new Rectangle(-MouthX, -MouthY, Width, Height),
+                new Rectangle(0, 0, Width, Height), GraphicsUnit.Pixel);
         }
         DrawEmbers(graphics, age);
         graphics.Restore(state);

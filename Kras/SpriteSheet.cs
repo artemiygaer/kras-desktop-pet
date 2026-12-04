@@ -10,6 +10,8 @@ internal sealed class SpriteSheet : IDisposable
 {
     public const int Width = 192, Height = 208;
     public static readonly Size Size = new(Width, Height);
+    public static readonly Point Feet = new(96, 201);
+    private static readonly Rectangle CellBounds = new(Point.Empty, Size);
     private static readonly int[] Columns = [6, 8, 8, 4, 5, 8, 6, 6, 6, 8, 8];
     private readonly Bitmap[][] frames;
     private readonly Bitmap[] nearGaze;
@@ -54,30 +56,35 @@ internal sealed class SpriteSheet : IDisposable
 
     public void Draw(Graphics graphics, PetFrame frame)
     {
-        if (frame.WingSpread <= 0.02f)
+        if (frame.WingSpread <= 0.02f && frame.Tilt == 0 && frame.Compression == 0)
         {
-            graphics.DrawImageUnscaled(Frame(frame.Pose), Point.Empty);
+            graphics.DrawImage(Frame(frame.Pose), CellBounds, CellBounds, GraphicsUnit.Pixel);
             return;
         }
 
         var state = graphics.Save();
-        graphics.TranslateTransform(96, 114);
+        graphics.TranslateTransform(Feet.X, Feet.Y);
+        graphics.ScaleTransform(1 + frame.Compression * 0.28f, 1 - frame.Compression);
+        graphics.TranslateTransform(-Feet.X, -Feet.Y);
+        graphics.TranslateTransform(96, 118);
         graphics.RotateTransform(frame.Tilt);
-        graphics.TranslateTransform(-96, -114);
+        graphics.TranslateTransform(-96, -118);
         var facing = frame.Facing;
-        DrawWing(graphics, 96 + facing * 29, 104, facing, 23 + frame.Wingbeat * 44, frame.WingSpread);
-        graphics.DrawImageUnscaled(Frame(frame.Pose), Point.Empty);
-        DrawWing(graphics, 96 - facing * 25, 115, -facing, 23 + frame.Wingbeat * 51, frame.WingSpread * 1.34f);
+        if (frame.WingSpread > 0.02f)
+            DrawWing(graphics, 96 + facing * 9, 108, facing, 16, frame.Wingbeat, frame.WingSpread * 0.98f);
+        graphics.DrawImage(Frame(frame.Pose), CellBounds, CellBounds, GraphicsUnit.Pixel);
+        if (frame.WingSpread > 0.02f)
+            DrawWing(graphics, 96 - facing * 17, 119, -facing, 34, frame.Wingbeat, frame.WingSpread * 1.53f);
         graphics.Restore(state);
     }
 
-    private void DrawWing(Graphics graphics, int x, int y, int side, float rotation, float size)
+    private void DrawWing(Graphics graphics, int x, int y, int side, float restAngle, float stroke, float size)
     {
         var state = graphics.Save();
         graphics.TranslateTransform(x, y);
         graphics.ScaleTransform(side, 1);
-        graphics.RotateTransform(rotation);
-        graphics.ScaleTransform(size, size);
+        graphics.RotateTransform(restAngle + stroke * 60);
+        graphics.ScaleTransform(size * (0.98f - 0.25f * Math.Abs(stroke)), size);
         graphics.DrawImage(wing, new Rectangle(-15, -56, wing.Width, wing.Height),
             new Rectangle(Point.Empty, wing.Size), GraphicsUnit.Pixel);
         graphics.Restore(state);

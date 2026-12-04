@@ -2,9 +2,9 @@ using System.Drawing.Drawing2D;
 
 namespace Kras;
 
-internal enum Act { Beak, Flame, Knock, Wave, Jump, Scarf, Doze, Dance, Curious, Landing, Ruffle, Sneeze, Firefly }
+internal enum Act { Beak, Flame, Knock, Wave, Jump, Scarf, Doze, Wake, Dance, Curious, Landing, Ruffle, Sneeze, Firefly }
 internal readonly record struct PetFrame(Pose Pose, int X = 0, int Y = 0, int Facing = 1, float Beak = 0,
-    float Wingbeat = 0, float WingSpread = 0, float Tilt = 0);
+    float Wingbeat = 0, float WingSpread = 0, float Tilt = 0, float Compression = 0);
 
 internal sealed class Performance(Act act, double started, int facing, bool automatic)
 {
@@ -12,7 +12,7 @@ internal sealed class Performance(Act act, double started, int facing, bool auto
     public double Started { get; } = started;
     public int Facing { get; } = facing;
     public bool Automatic { get; } = automatic;
-    private static readonly int[] SleepFrames = [0, 1, 2, 3, 4, 4, 4, 5, 6, 7];
+    private const double DozeEntry = 0.78, WakeDuration = 0.54, NapDuration = 4.9;
     private static readonly int[] ScarfFrames = [0, 1, 2, 3, 2, 3, 4, 5];
     private static readonly int[] WaveFrames = [0, 1, 2, 2, 1, 2, 3];
     private static readonly int[] CuriousFrames = [0, 1, 2, 3, 4, 4, 5];
@@ -35,7 +35,8 @@ internal sealed class Performance(Act act, double started, int facing, bool auto
     public double Duration => Act switch
     {
         Act.Beak => 0.78, Act.Flame => 1.85, Act.Knock => 1.95, Act.Wave => 1.14,
-        Act.Jump => 0.8, Act.Scarf => 1.54, Act.Doze => 4.9, Act.Dance => 2.65,
+        Act.Jump => 0.8, Act.Scarf => 1.54, Act.Doze => Automatic ? double.PositiveInfinity : NapDuration,
+        Act.Wake => WakeDuration, Act.Dance => 2.65,
         Act.Curious => 1.7, Act.Landing => 0.49, Act.Ruffle => 1.42, Act.Sneeze => 1.6,
         Act.Firefly => 2.8, _ => 0
     };
@@ -66,8 +67,12 @@ internal sealed class Performance(Act act, double started, int facing, bool auto
             case Act.Scarf:
                 return new(new Pose(7, Cell(ScarfFrames, t, 0.19)));
             case Act.Doze:
-                return new(new Pose(5, t is > 1.1 and < 4.2 ? 3 + (int)(t * 1.25) % 2 :
-                    Cell(SleepFrames, t < 1.1 ? t : t - 3.18, 0.16)));
+                if (t < DozeEntry) return new(new Pose(5, (int)(t / (DozeEntry / 3))));
+                if (!Automatic && t >= NapDuration - WakeDuration)
+                    return WakingFrame(t - (NapDuration - WakeDuration));
+                return new(new Pose(5, 3 + (int)((t - DozeEntry) / 0.82) % 2));
+            case Act.Wake:
+                return WakingFrame(t);
             case Act.Dance:
                 var sway = Math.Sin(t * Math.PI * 2.3);
                 var step = Math.Cos(t * Math.PI * 2.3);
@@ -95,6 +100,8 @@ internal sealed class Performance(Act act, double started, int facing, bool auto
                 return new(new Pose(0, 0));
         }
     }
+
+    private static PetFrame WakingFrame(double t) => new(new Pose(5, 5 + Math.Min((int)(t / (WakeDuration / 3)), 2)));
 
     public static PointF BeakOrigin(int facing) => facing > 0 ? new(145, 78) : new(42, 81);
 
@@ -241,13 +248,13 @@ internal sealed class Performance(Act act, double started, int facing, bool auto
         g.Restore(state);
     }
 
-    private static void DrawSleep(Graphics g, double t)
+    private void DrawSleep(Graphics g, double t)
     {
         using var font = new Font("Segoe UI", 13, FontStyle.Bold, GraphicsUnit.Pixel);
         for (int i = 0; i < 3; i++)
         {
             var age = (t - 0.86 - i * 0.4) % 1.55;
-            if (age <= 0 || t >= 4.3) continue;
+            if (age <= 0 || !Automatic && t >= NapDuration - WakeDuration) continue;
             var alpha = (int)(217 * Math.Clamp(Math.Min(age * 5, (1.55 - age) * 1.4), 0, 1));
             using var ink = new SolidBrush(Color.FromArgb(alpha, 213, 227, 255));
             using var shadow = new SolidBrush(Color.FromArgb(alpha * 2 / 3, 56, 49, 90));
