@@ -68,7 +68,8 @@ internal sealed record Flight(Point Origin, Point Destination, double Started, d
             double prep = elapsed / WindUp;
             return new(Body, Facing: Facing, Wingbeat: -0.78f,
                 WingSpread: (float)(0.76 * Smooth((prep - 0.16) / 0.84)),
-                Tilt: (float)(-6 * Facing * Smooth(prep)), Compression: (float)(0.095 * Math.Sin(Math.PI * prep)));
+                Tilt: (float)(-6 * Facing * Smooth(prep)), Compression: (float)(0.145 * Math.Sin(Math.PI * prep)),
+                Lean: (float)(Facing * (-20 * Arc(prep) + 10 * Smooth((prep - 0.67) / 0.33))));
         }
 
         double airborne = elapsed - WindUp;
@@ -78,7 +79,8 @@ internal sealed record Flight(Point Origin, Point Destination, double Started, d
             return new(Body, Facing: Facing, Wingbeat: (float)Mix(-0.19, 0.42, Smooth(recovery)),
                 WingSpread: (float)(0.90 * (1 - Smooth((recovery - 0.08) / 0.92))),
                 Tilt: (float)(-8 * Facing * (1 - Smooth(recovery))),
-                Compression: (float)(0.085 * Arc(recovery) * (1 - recovery)));
+                Compression: (float)(0.17 * Arc(recovery) * (1 - recovery)),
+                Lean: (float)(Facing * (23 * Arc(recovery) - 7 * Arc(Smooth((recovery - 0.46) / 0.54)))));
         }
 
         double t = airborne / AirTime;
@@ -91,6 +93,7 @@ internal sealed record Flight(Point Origin, Point Destination, double Started, d
         lean = Mix(lean, -8, flare);
         double lift = 4 * (1 - glide) * (1 - flare) * Smooth(t / 0.08) * stroke;
         double spread = Mix(Mix(0.76, 1, Smooth(t / 0.1)), 0.90, flare);
+        double load = (1 - glide) * (1 - flare) * Smooth(t / 0.09);
         double tuck = 0;
         if (Style == FlightStyle.Somersault)
         {
@@ -107,7 +110,9 @@ internal sealed record Flight(Point Origin, Point Destination, double Started, d
         }
 
         return new(Body, Y: (int)Math.Round(-lift), Facing: Facing, Wingbeat: (float)stroke,
-            WingSpread: (float)spread, Tilt: (float)(Facing * lean), Compression: (float)(0.045 * tuck));
+            WingSpread: (float)spread, Tilt: (float)(Facing * lean),
+            Compression: (float)(0.05 * tuck - 0.054 * stroke * load),
+            Lean: (float)(Facing * (10 * (1 - Smooth(t / 0.14)) + 11 * stroke * load)));
     }
 
     private static double SomersaultProgress(double t) => Math.Clamp((t - 0.30) / 0.40, 0, 1);

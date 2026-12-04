@@ -233,8 +233,12 @@ internal sealed class DesktopPet : ApplicationContext
         if (performance is not { } act)
         {
             var gaze = TrackGaze(cursor, mouseIdle && !dragging, dt, now);
-            if (mouseIdle && !quiet && !dragging)
-                gaze = gaze with { Compression = (float)(Math.Round(2.5 * (1 - Math.Cos(now * Math.Tau / 3.2))) * 0.0025) };
+            if (!quiet && !dragging)
+            {
+                double breath = Math.Cos(now * Math.Tau / 3.2);
+                gaze = gaze with { Lean = (float)Math.Round(Math.Sin(angle) * (4.5 + breath)),
+                    Compression = (float)(Math.Round(3 * (1 - breath)) * 0.004) };
+            }
             Redraw(gaze);
             return;
         }
@@ -255,7 +259,7 @@ internal sealed class DesktopPet : ApplicationContext
         PaintEffect(graphics =>
         {
             if (act.Act == Act.Flame)
-                flame.Draw(graphics, elapsed, act.Facing, frame.X);
+                flame.Draw(graphics, elapsed, frame);
             else
                 act.DrawEffect(graphics, elapsed);
         });
@@ -442,9 +446,7 @@ internal sealed class DesktopPet : ApplicationContext
                 graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
             graphics.TranslateTransform(padding, padding);
             graphics.ScaleTransform(SizePercent / 100f, SizePercent / 100f);
-            graphics.TranslateTransform(frame.X, frame.Y);
             sprites.Draw(graphics, frame);
-            Performance.DrawBeak(graphics, frame.Facing, frame.Beak);
         });
         drawnPosition = position;
         drawnFrame = frame;

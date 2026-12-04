@@ -19,14 +19,15 @@ internal sealed class FlameEffect : IDisposable
     private readonly Bitmap plume = new(Width, Height, PixelFormat.Format32bppArgb);
     private readonly int[] pixels = new int[Width * Height];
 
-    public void Draw(Graphics graphics, double time, int facing, int recoil)
+    public void Draw(Graphics graphics, double time, PetFrame frame)
     {
         double age = time - 0.28;
         if (age <= 0) return;
-        var mouth = Performance.BeakOrigin(facing);
+        var mouth = Performance.Mouth(frame);
         var state = graphics.Save();
-        graphics.TranslateTransform(mouth.X + recoil + facing * 2, mouth.Y + 2);
-        graphics.ScaleTransform(facing, 1);
+        graphics.TranslateTransform(mouth.X + frame.Facing * 2, mouth.Y + 2);
+        graphics.RotateTransform(frame.Tilt * 0.70f);
+        graphics.ScaleTransform(frame.Facing, 1);
 
         DrawSmoke(graphics, age);
         if (age < BreathLength + Width / FlowSpeed)

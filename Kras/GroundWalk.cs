@@ -27,37 +27,54 @@ internal sealed record GroundWalk(Point Origin, Point Destination, double Starte
         return new GroundWalk(origin, new Point(target, origin.Y), now, travel, scale, forage);
     }
 
-    public Point Position(double t)
+    public Point Position(double t) =>
+        new(Origin.X + (int)Math.Round((Destination.X - Origin.X) * TravelProgress(t)), Origin.Y);
+
+    private double TravelProgress(double t)
     {
         const double ramp = 0.15;
         double phase = Math.Clamp(t / TravelTime, 0, 1);
         double progress = phase < ramp ? phase * phase / (2 * ramp) : phase - ramp / 2;
         if (phase > 1 - ramp) progress = 1 - ramp - Math.Pow(1 - phase, 2) / (2 * ramp);
-        return new Point(Origin.X + (int)Math.Round((Destination.X - Origin.X) * progress / (1 - ramp)), Origin.Y);
+        return progress / (1 - ramp);
     }
 
     public PetFrame Frame(double t)
     {
         if (t < TravelTime)
         {
-            int step = (int)(t / 0.145) % 8;
-            return SpriteSheet.Step(Facing, step);
+            // Advance the feet with the distance covered, and transfer weight onto the next foot at each contact.
+            double strides = Math.Max(1, Math.Round(Math.Abs(Destination.X - Origin.X) / (70 * Scale)));
+            double phase = TravelProgress(t) * strides;
+            var gait = SpriteSheet.Step(Facing, (int)(phase * 8) % 8);
+            float weight = (float)(Smooth(t / 0.24) * Smooth((TravelTime - t) / 0.26));
+            float transfer = (float)Math.Sin(phase * Math.Tau);
+            float contact = (float)Math.Pow(Math.Cos(phase * Math.Tau), 2);
+            return gait with { Y = (int)Math.Round(weight * (gait.Y - 4 * (1 - contact))),
+                Lean = Facing * weight * (14 + 10 * transfer), Tilt = Facing * weight * (5 + 6 * transfer),
+                Compression = weight * (0.095f * contact - 0.035f) };
         }
 
         double search = t - TravelTime;
         var profile = SpriteSheet.FlightPose(Facing);
-        if (!Forage || search < 0.13) return new(profile);
+        float braking = (float)Math.Sin(Math.PI * Math.Clamp(search / 0.24, 0, 1));
+        if (!Forage || search < 0.13) return new(profile, Facing: Facing, Lean: Facing * 11 * braking,
+            Compression: 0.08f * braking);
         if (search < 0.69)
-            return new(SpriteSheet.Look(Facing > 0 ? (search < 0.36 ? 5 : 6) : (search < 0.36 ? 11 : 10)));
+        {
+            float spot = (float)(Smooth((search - 0.13) / 0.28) * Smooth((0.76 - search) / 0.17));
+            return new(SpriteSheet.Look(Facing > 0 ? (search < 0.36 ? 5 : 6) : (search < 0.36 ? 11 : 10)),
+                Facing: Facing, Lean: Facing * (16 * spot + 7 * braking), Compression: 0.13f * spot + 0.04f * braking);
+        }
 
-        float lean = 0;
         for (int i = 0; i < Contacts.Length; i++)
         {
-            double closeness = Math.Clamp(1 - Math.Abs(search - Contacts[i]) / 0.25, 0, 1);
-            lean += FeedingAngle(i) * (float)(closeness * closeness * (3 - 2 * closeness));
+            float bow = (float)(Smooth((search - Contacts[i] + 0.27) / 0.27) * Smooth((Contacts[i] + 0.29 - search) / 0.29));
+            if (bow > 0) return FeedingFrame(i, bow);
         }
-        if (lean > 0) return new(profile, Facing: Facing, Tilt: Facing * lean, FeetPivot: true);
-        return search > 1.82 ? new(new Pose(8, search < 2.04 ? 4 : 5)) : new(profile);
+        float swallow = (float)(Smooth((search - 1.84) / 0.13) * Smooth((2.26 - search) / 0.23));
+        return search > 1.82 ? new(new Pose(8, search < 2.04 ? 4 : 5), Lean: -Facing * 11 * swallow,
+            Compression: -0.07f * swallow) : new(profile);
     }
 
     public void DrawEffect(Graphics g, double t, Point position, double renderScale)
@@ -67,7 +84,7 @@ internal sealed record GroundWalk(Point Origin, Point Destination, double Starte
         float offset = (float)((Destination.X - position.X) / renderScale);
         for (int i = 0; i < Contacts.Length; i++)
         {
-            var grain = GrainLocation(i);
+            var grain = Performance.Mouth(FeedingFrame(i, 1));
             float x = offset + grain.X;
             double age = search - Contacts[i];
             if (age < 0)
@@ -83,17 +100,14 @@ internal sealed record GroundWalk(Point Origin, Point Destination, double Starte
         }
     }
 
-    private static float FeedingAngle(int index) => index == 0 ? 67 : 73;
+    private PetFrame FeedingFrame(int index, float bow) => new(SpriteSheet.FlightPose(Facing), Facing: Facing,
+        Tilt: Facing * (index == 0 ? 62 : 68) * bow, Compression: 0.25f * bow,
+        FeetPivot: true, Lean: Facing * (index == 0 ? 18 : 28) * bow);
 
-    private PointF GrainLocation(int index)
+    private static double Smooth(double t)
     {
-        var tip = Performance.BeakOrigin(Facing);
-        var foot = SpriteSheet.FeedingPivot(Facing);
-        float tilt = Facing * FeedingAngle(index);
-        double angle = tilt * Math.PI / 180;
-        double dx = tip.X - foot.X, dy = tip.Y - foot.Y;
-        return new PointF(foot.X + (float)((dx * Math.Cos(angle) - dy * Math.Sin(angle)) * SpriteSheet.FeedingWidth(tilt)),
-            foot.Y + (float)(dx * Math.Sin(angle) + dy * Math.Cos(angle)));
+        t = Math.Clamp(t, 0, 1);
+        return t * t * (3 - 2 * t);
     }
 
     private static void DrawGrain(Graphics g, float x, float y, int index, int alpha)

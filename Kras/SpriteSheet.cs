@@ -1,3 +1,4 @@
+using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Reflection;
 
@@ -51,43 +52,52 @@ internal sealed class SpriteSheet : IDisposable
 
     public void Draw(Graphics graphics, PetFrame frame)
     {
-        if (frame.WingSpread <= 0.02f && frame.Tilt == 0 && frame.Compression == 0)
+        bool movable = frame.X != 0 || frame.Y != 0 || frame.Tilt != 0 || frame.Compression != 0 || frame.Lean != 0;
+        if (!movable && frame.WingSpread <= 0.02f && frame.Beak <= 0.04f)
         {
             graphics.DrawImage(Frame(frame.Pose), CellBounds, CellBounds, GraphicsUnit.Pixel);
-            return;
-        }
-
-        if (frame.FeetPivot)
-        {
-            var foot = FeedingPivot(frame.Facing);
-            var bend = graphics.Save();
-            graphics.TranslateTransform(foot.X, foot.Y);
-            graphics.ScaleTransform(FeedingWidth(frame.Tilt), 1);
-            graphics.RotateTransform(frame.Tilt);
-            graphics.TranslateTransform(-foot.X, -foot.Y);
-            graphics.DrawImage(Frame(frame.Pose), CellBounds, CellBounds, GraphicsUnit.Pixel);
-            graphics.Restore(bend);
             return;
         }
 
         var state = graphics.Save();
-        graphics.TranslateTransform(Feet.X, Feet.Y);
-        graphics.ScaleTransform(1 + frame.Compression * 0.28f, 1 - frame.Compression);
-        graphics.TranslateTransform(-Feet.X, -Feet.Y);
-        graphics.TranslateTransform(96, 118);
-        graphics.RotateTransform(frame.Tilt);
-        graphics.TranslateTransform(-96, -118);
+        if (movable)
+        {
+            using var transform = BodyTransform(frame);
+            graphics.MultiplyTransform(transform);
+        }
         if (frame.WingSpread > 0.02f)
             (frame.Facing > 0 ? flightRight : flightLeft).Draw(graphics, frame.WingSpread, frame.Wingbeat);
         else
             graphics.DrawImage(Frame(frame.Pose), CellBounds, CellBounds, GraphicsUnit.Pixel);
+        Performance.DrawBeak(graphics, frame.Facing, frame.Beak);
         graphics.Restore(state);
+    }
+
+    public static PointF BodyPoint(PetFrame frame, PointF point)
+    {
+        using var transform = BodyTransform(frame);
+        PointF[] points = [point];
+        transform.TransformPoints(points);
+        return points[0];
+    }
+
+    private static Matrix BodyTransform(PetFrame frame)
+    {
+        // The lean shears the torso above the feet. Squash and stretch also leave the ground line fixed.
+        float width = 1 + frame.Compression * 0.28f;
+        if (frame.FeetPivot) width -= 0.39f * Math.Min(1, Math.Abs(frame.Tilt) / 70);
+        var transform = new Matrix(width, 0, -frame.Lean / Feet.Y, 1 - frame.Compression,
+            frame.X + Feet.X * (1 - width) + frame.Lean, frame.Y + Feet.Y * frame.Compression);
+        if (frame.Tilt != 0)
+        {
+            var pivot = frame.FeetPivot ? new Point(Feet.X + frame.Facing * 10, Feet.Y - 1) : new Point(96, 118);
+            transform.RotateAt(frame.Tilt, pivot);
+        }
+        return transform;
     }
 
     public static Pose Look(int direction) => new(9 + direction / 8, direction % 8);
     public static Pose FlightPose(int facing) => Look(facing > 0 ? 4 : 12);
-    public static Point FeedingPivot(int facing) => new(Feet.X + facing * 10, Feet.Y - 1);
-    public static float FeedingWidth(float tilt) => 1 - 0.28f * Math.Abs(tilt) / 70;
 
     public static PetFrame Step(int facing, int step) => facing > 0
         ? new(new Pose(1, step), Y: RightStepRise[step], Facing: facing)

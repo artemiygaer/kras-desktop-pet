@@ -16,26 +16,50 @@ internal sealed partial class Performance
 
     private PetFrame WormFrame(double t)
     {
-        if (t >= 3.80) return new(new Pose(8, t < 4.12 ? 5 : 4));
-        if (t < 1.54)
+        if (t >= 3.80)
         {
-            float strike = 0;
-            foreach (double tap in WormTaps) strike = Math.Max(strike, Pulse(t, tap, 0.12));
-            return new(Profile, X: Facing * (int)Math.Round(24 * strike), Y: (int)(strike * 2), Facing: Facing);
+            float nod = Bump(t, 3.99, 0.18), relax = Bump(t, 4.31, 0.28);
+            return new(new Pose(8, t < 4.12 ? 5 : 4), Lean: 9 * nod - 7 * relax,
+                Compression: 0.10f * nod - 0.036f * relax);
         }
+        if (t < 1.54) return ScreenPeck(t, WormTaps);
 
-        double pull = Smooth((t - 1.83) / 0.66);
-        double reach = Smooth((t - 1.54) / 0.24);
-        float chewing = Math.Max(Pulse(t, 3.07, 0.19), Pulse(t, 3.46, 0.19));
-        return new(Profile, X: Facing * (int)Math.Round(reach * (23 - 31 * pull)),
-            Y: -(int)Math.Round(4 * pull), Facing: Facing,
-            Beak: (float)(0.44 * reach * (1 - Smooth((t - 3.42) / 0.25)) + 0.46 * chewing));
+        float pull = (float)Smooth((t - 1.85) / 0.67);
+        float reach = (float)Smooth((t - 1.54) / 0.24);
+        float release = (float)(1 - Smooth((t - 3.42) / 0.38));
+        float strain = Bump(t, 2.19, 0.18) - 0.55f * Bump(t, 2.47, 0.18);
+        float chewing = Math.Max(Bump(t, 3.07, 0.20), Bump(t, 3.46, 0.20));
+        var bite = ScreenPeckPose(reach * (1 - pull), 0, 0);
+        return bite with
+        {
+            Lean = bite.Lean + Facing * (release * (-24 * pull + 16 * strain) + 10 * chewing),
+            Tilt = bite.Tilt + Facing * (-11 * pull * release + 8 * chewing),
+            Compression = bite.Compression + 0.12f * strain - 0.055f * pull * release + 0.14f * chewing,
+            Beak = 0.44f * reach * release + 0.46f * chewing
+        };
     }
+
+    private PetFrame ScreenPeck(double t, ReadOnlySpan<double> taps)
+    {
+        float brace = 0, strike = 0, rebound = 0;
+        foreach (double tap in taps)
+        {
+            brace = Math.Max(brace, Bump(t, tap - 0.15, 0.12));
+            strike = Math.Max(strike, Bump(t, tap, 0.105));
+            rebound = Math.Max(rebound, Bump(t, tap + 0.14, 0.12));
+        }
+        return ScreenPeckPose(strike, brace, rebound);
+    }
+
+    private PetFrame ScreenPeckPose(float strike, float brace, float rebound) => new(Profile, Facing: Facing,
+        Lean: Facing * (39 * strike - 21 * brace - 14 * rebound),
+        Tilt: Facing * (9 * strike - 8 * brace - 5 * rebound),
+        Compression: 0.12f * strike - 0.065f * brace + 0.045f * rebound);
 
     private void DrawWormScene(Graphics g, double t)
     {
-        var bill = BeakOrigin(Facing);
-        float holeX = bill.X + 24 * Facing, holeY = bill.Y + 2;
+        var contact = Mouth(ScreenPeckPose(1, 0, 0));
+        float holeX = contact.X + 2 * Facing, holeY = contact.Y + 1;
         float fade = (float)(1 - Smooth((t - 3.70) / 0.85));
         if (t >= WormTaps[0])
         {
@@ -58,8 +82,8 @@ internal sealed partial class Performance
         }
         if (t < 1.63 || t >= 3.64) return;
 
-        var frame = Frame(t);
-        float x0 = bill.X + frame.X, y0 = bill.Y + frame.Y + 3;
+        var mouth = Mouth(Frame(t));
+        float x0 = mouth.X, y0 = mouth.Y + 3;
         double detach = Smooth((t - 2.03) / 0.48);
         double pickup = Smooth((t - 1.63) / 0.15);
         double eaten = 0.32 * Smooth((t - 2.94) / 0.25) + 0.68 * Smooth((t - 3.30) / 0.34);
@@ -88,7 +112,11 @@ internal sealed partial class Performance
     {
         var opening = (float)(Smooth((t - 0.05) / 0.32) * (1 - Smooth((t - 2.29) / 0.55)));
         float stroke = (float)Math.Sin((t - 0.17) * Math.Tau / 0.54);
-        return new(SpriteSheet.FlightPose(Facing), Facing: Facing, Wingbeat: stroke, WingSpread: opening);
+        float swing = (float)Math.Sin((t - 0.08) * Math.Tau / 1.08);
+        float recoil = (float)Math.Sin((t - 0.27) * Math.Tau / 0.54);
+        return new(Profile, Facing: Facing, Wingbeat: stroke, WingSpread: opening,
+            Lean: opening * (17 * swing + 9 * Facing * recoil), Tilt: opening * (7 * swing - 4 * Facing * stroke),
+            Compression: opening * (0.055f - 0.105f * recoil));
     }
 
     private void DrawWingGlow(Graphics g, double t)
@@ -100,7 +128,7 @@ internal sealed partial class Performance
             var flap = GlowFrame(WingBeats[beat]);
             for (int side = -1; side <= 1; side += 2)
             {
-                var tip = FlightSprite.Tip(Facing, side, flap.WingSpread, flap.Wingbeat);
+                var tip = SpriteSheet.BodyPoint(flap, FlightSprite.Tip(Facing, side, flap.WingSpread, flap.Wingbeat));
                 DrawWingTrail(g, tip, side, beat, elapsed);
             }
         }
