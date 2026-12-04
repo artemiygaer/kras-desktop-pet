@@ -30,6 +30,7 @@ internal static class Program
 internal sealed class DesktopPet : ApplicationContext
 {
     private const int Padding = 25, EffectX = 174, EffectY = 76;
+    private const double MouseAttentionSeconds = 6;
     private static readonly Point Face = new(97, 77);
     private static readonly Size PetSize = new(SpriteSheet.Width + Padding * 2, SpriteSheet.Height + Padding * 2);
     private static readonly Rectangle VisibleBird = new(34, 3, 125, 202);
@@ -37,10 +38,11 @@ internal sealed class DesktopPet : ApplicationContext
     [
         (Act.Beak, "Щёлкнуть клювом"), (Act.Flame, "Выпустить пламя"), (Act.Knock, "Постучать по экрану"),
         (Act.Wave, "Помахать крылом"), (Act.Jump, "Подпрыгнуть"), (Act.Scarf, "Поправить шарф"),
-        (Act.Doze, "Вздремнуть"), (Act.Dance, "Потанцевать"), (Act.Curious, "Полюбопытствовать")
+        (Act.Doze, "Вздремнуть"), (Act.Dance, "Потанцевать"), (Act.Curious, "Полюбопытствовать"),
+        (Act.Ruffle, "Встряхнуть перья"), (Act.Sneeze, "Чихнуть"), (Act.Firefly, "Поймать светлячка")
     ];
     private static readonly Act[] Spontaneous =
-        [Act.Beak, Act.Wave, Act.Scarf, Act.Jump, Act.Beak, Act.Curious, Act.Dance, Act.Flame, Act.Beak];
+        [Act.Beak, Act.Wave, Act.Scarf, Act.Jump, Act.Ruffle, Act.Curious, Act.Dance, Act.Flame, Act.Sneeze, Act.Beak];
 
     private readonly SpriteSheet sprites = new();
     private readonly LayeredWindow pet = new("Крас — питомец рабочего стола", PetSize);
@@ -53,17 +55,20 @@ internal sealed class DesktopPet : ApplicationContext
     private readonly ToolStripMenuItem quietItem = new("Тихий режим");
     private readonly ToolStripMenuItem actionsItem = new("Показать анимацию");
     private readonly ClickSound sound = new();
+    private readonly FlameEffect flame = new();
     private readonly Icon icon;
 
-    private Point position, grabOffset, grabCursor;
+    private Point position, grabOffset, grabCursor, lastCursor, idleTarget;
     private Point? drawnPosition;
     private PetFrame? drawnFrame;
     private Performance? performance;
+    private Flight? flight;
     private Act? lastAutomatic;
     private bool quiet, dragging, farGaze, dozed, playedFirst, playedSecond;
     private bool disposing;
     private int direction;
     private double angle, blinkAt, nextActAt, nextReadingSample, idleSeconds, lastTick;
+    private double mouseMovedAt, nextLookAt, nextFireflyAt, nextFlightAt;
 
     public DesktopPet()
     {
@@ -78,12 +83,15 @@ internal sealed class DesktopPet : ApplicationContext
         quietItem.Click += (_, _) => ToggleQuiet();
         foreach (var (act, label) in MenuActs)
             actionsItem.DropDownItems.Add(label, null, (_, _) => Start(act, Time));
+        actionsItem.DropDownItems.Add("Перелететь на новое место", null, (_, _) => StartFlight(Time));
         menu.Items.Add(quietItem);
         menu.Items.Add(actionsItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Вернуть в правый угол", null, (_, _) =>
         {
+            StopAction();
             position = InitialPosition();
+            ScheduleFlight(Time);
             Save();
         });
         menu.Items.Add("Выход", null, (_, _) => ExitThread());
@@ -99,6 +107,9 @@ internal sealed class DesktopPet : ApplicationContext
         timer.Tick += (_, _) => Tick();
         blinkAt = 3.2;
         nextActAt = 14;
+        lastCursor = Cursor.Position;
+        nextFireflyAt = 9;
+        ScheduleFlight(Time);
         Redraw(new PetFrame(new Pose(0, 0)));
         timer.Start();
     }
@@ -111,6 +122,14 @@ internal sealed class DesktopPet : ApplicationContext
         var dt = Math.Clamp(now - lastTick, 0.002, 0.1);
         lastTick = now;
         var cursor = Cursor.Position;
+        if (cursor != lastCursor)
+        {
+            lastCursor = cursor;
+            mouseMovedAt = now;
+            nextLookAt = 0;
+            nextFireflyAt = now + 9;
+        }
+        var mouseIdle = now - mouseMovedAt >= MouseAttentionSeconds;
 
         if (dragging)
         {
@@ -123,28 +142,46 @@ internal sealed class DesktopPet : ApplicationContext
             nextReadingSample = now + 0.9;
             idleSeconds = ReadingWatcher.InputIdleSeconds();
             if (idleSeconds < 6) dozed = false;
-            if (!dragging) position = FitOnScreen(position);
+            if (!dragging && flight is null) position = FitOnScreen(position);
             if (!quiet) reading.Sample(now, idleSeconds);
         }
 
-        if (performance is { } finished && now - finished.Started >= finished.Duration)
+        if (flight is { } activeFlight)
         {
-            performance = null;
-            effects.Hide();
+            var flightElapsed = now - activeFlight.Started;
+            if (flightElapsed < activeFlight.Duration)
+            {
+                position = activeFlight.Position(flightElapsed);
+                Redraw(activeFlight.Frame(flightElapsed));
+                return;
+            }
+
+            flight = null;
+            position = FitOnScreen(activeFlight.Destination);
+            nextLookAt = 0;
+            ScheduleFlight(now);
+            Save();
+            Start(Act.Landing, now);
         }
 
-        if (!quiet && !dragging && performance is null && !menu.Visible)
-            PickAction(now);
+        if (performance is { } finished && (now - finished.Started >= finished.Duration ||
+            finished.Act == Act.Firefly && finished.Automatic && !mouseIdle))
+            StopAction();
 
-        var gaze = TrackMouse(cursor, dt, now);
+        if (!quiet && !dragging && performance is null && !menu.Visible)
+            PickAction(now, mouseIdle, cursor);
+
+        if (flight is not null) return;
+
         if (performance is not { } act)
         {
-            Redraw(gaze);
+            Redraw(TrackGaze(cursor, mouseIdle && !dragging, dt, now));
             return;
         }
 
         double elapsed = now - act.Started;
-        Redraw(act.Frame(elapsed));
+        var frame = act.Frame(elapsed);
+        Redraw(frame);
         switch (act.Act)
         {
             case Act.Beak:
@@ -162,11 +199,14 @@ internal sealed class DesktopPet : ApplicationContext
         effects.Paint(new Point(position.X - EffectX, position.Y - EffectY), graphics =>
         {
             graphics.TranslateTransform(EffectX, EffectY);
-            act.DrawEffect(graphics, elapsed);
+            if (act.Act == Act.Flame)
+                flame.Draw(graphics, elapsed, act.Facing, frame.X);
+            else
+                act.DrawEffect(graphics, elapsed);
         });
     }
 
-    private void PickAction(double now)
+    private void PickAction(double now, bool mouseIdle, Point cursor)
     {
         if (reading.Ready(now))
         {
@@ -178,6 +218,15 @@ internal sealed class DesktopPet : ApplicationContext
             dozed = true;
             Start(Act.Doze, now);
         }
+        else if (now >= nextFlightAt && (mouseIdle || !new Rectangle(position, SpriteSheet.Size).Contains(cursor)))
+        {
+            StartFlight(now);
+        }
+        else if (mouseIdle && now >= nextFireflyAt)
+        {
+            nextFireflyAt = now + Random.Shared.Next(22, 38);
+            Start(Act.Firefly, now, automatic: true);
+        }
         else if (now >= nextActAt && idleSeconds < 60)
         {
             Act next;
@@ -188,30 +237,60 @@ internal sealed class DesktopPet : ApplicationContext
         }
     }
 
-    private void Start(Act act, double now)
+    private void Start(Act act, double now, bool automatic = false)
     {
         if (quiet || dragging) return;
-        effects.Hide();
-        sound.Stop();
+        var interruptedFlight = flight is not null;
+        StopAction();
+        if (interruptedFlight)
+        {
+            position = FitOnScreen(position);
+            nextLookAt = 0;
+            ScheduleFlight(now);
+            Save();
+        }
         playedFirst = playedSecond = false;
-        performance = new Performance(act, now, DirectionForEffect());
+        performance = new Performance(act, now, DirectionForEffect(act, now - mouseMovedAt < MouseAttentionSeconds), automatic);
         nextActAt = now + Random.Shared.Next(29, 59);
     }
 
-    private int DirectionForEffect()
+    private void StartFlight(double now)
+    {
+        if (quiet || dragging || flight is not null) return;
+        var area = Screen.FromRectangle(new Rectangle(position, SpriteSheet.Size)).WorkingArea;
+        var route = Flight.TryCreate(position, area, now);
+        ScheduleFlight(now);
+        if (route is null) return;
+        StopAction();
+        flight = route;
+    }
+
+    private void ScheduleFlight(double now) => nextFlightAt = now + Random.Shared.Next(22, 35);
+
+    private void StopAction()
+    {
+        performance = null;
+        flight = null;
+        effects.Hide();
+        sound.Stop();
+    }
+
+    private int DirectionForEffect(Act act, bool mouseAttention)
     {
         var anchor = position.X + Face.X;
         var area = Screen.FromPoint(new Point(anchor, position.Y + Face.Y)).Bounds;
-        var mouse = Cursor.Position.X;
-        if (area.Right - anchor < 155) return -1;
-        if (anchor - area.Left < 155) return 1;
-        return mouse < anchor ? -1 : 1;
+        int left = anchor - area.Left, right = area.Right - anchor;
+        int room = act == Act.Flame ? 215 : 155;
+        if (Math.Min(left, right) < room) return left > right ? -1 : 1;
+        return mouseAttention ? (Cursor.Position.X < anchor ? -1 : 1) : (direction > 8 ? -1 : 1);
     }
 
-    private PetFrame TrackMouse(Point cursor, double dt, double now)
+    private PetFrame TrackGaze(Point cursor, bool mouseIdle, double dt, double now)
     {
-        var dx = cursor.X - position.X - Face.X;
-        var dy = cursor.Y - position.Y - Face.Y;
+        var face = position + new Size(Face);
+        var spot = mouseIdle ? (quiet ? face : IdleLook(face, now)) : cursor;
+        var dx = spot.X - face.X;
+        var dy = spot.Y - face.Y;
         var distance = Math.Sqrt((double)dx * dx + (double)dy * dy);
         farGaze = distance >= (farGaze ? 114 : 150);
 
@@ -219,7 +298,7 @@ internal sealed class DesktopPet : ApplicationContext
         {
             var target = Math.Atan2(dx, -dy);
             var difference = Math.IEEERemainder(target - angle, Math.Tau);
-            angle = Math.IEEERemainder(angle + difference * (1 - Math.Exp(-dt * 19)), Math.Tau);
+            angle = Math.IEEERemainder(angle + difference * (1 - Math.Exp(-dt * (mouseIdle ? 9 : 19))), Math.Tau);
             if (Math.Abs(Math.IEEERemainder(angle - direction * Math.PI / 8, Math.Tau)) > Math.PI / 15)
                 direction = ((int)Math.Round(angle * 8 / Math.PI) + 16) % 16;
         }
@@ -236,13 +315,41 @@ internal sealed class DesktopPet : ApplicationContext
         return new PetFrame(distance < 11 ? new Pose(0, 0) : new Pose(0, 0, direction));
     }
 
+    private Point IdleLook(Point face, double now)
+    {
+        if (now < nextLookAt) return idleTarget;
+        var area = Screen.FromPoint(face).WorkingArea;
+        nextLookAt = now + 1.2 + Random.Shared.NextDouble() * 1.5;
+        // Pick a spot on the current screen distinct from the last fixation and the parked cursor.
+        Point best = face;
+        var bestScore = double.NegativeInfinity;
+        double angleToCursor = Math.Atan2(lastCursor.X - face.X, face.Y - lastCursor.Y);
+        for (int i = 0; i < 8; i++)
+        {
+            var heading = i * Math.PI / 4;
+            var candidate = new Point(
+                Math.Clamp(face.X + (int)(190 * Math.Sin(heading)), area.Left, area.Right - 1),
+                Math.Clamp(face.Y - (int)(190 * Math.Cos(heading)), area.Top, area.Bottom - 1));
+            var distance = Math.Abs(candidate.X - face.X) + Math.Abs(candidate.Y - face.Y);
+            if (distance < 55) continue;
+            double angleToSpot = Math.Atan2(candidate.X - face.X, face.Y - candidate.Y);
+            double cursorSeparation = Math.Abs(Math.IEEERemainder(angleToSpot - angleToCursor, Math.Tau));
+            double gazeSeparation = Math.Abs(Math.IEEERemainder(angleToSpot - angle, Math.Tau));
+            var score = Math.Min(1, cursorSeparation * 0.65) + Math.Min(1, gazeSeparation) + Random.Shared.NextDouble();
+            if (cursorSeparation < Math.PI / 5 || score <= bestScore) continue;
+            bestScore = score;
+            best = candidate;
+        }
+        return idleTarget = best;
+    }
+
     private void Redraw(PetFrame frame)
     {
         if (drawnPosition == position && drawnFrame == frame) return;
         pet.Paint(new Point(position.X - Padding, position.Y - Padding), graphics =>
         {
             graphics.TranslateTransform(Padding + frame.X, Padding + frame.Y);
-            graphics.DrawImageUnscaled(sprites.Frame(frame.Pose), Point.Empty);
+            sprites.Draw(graphics, frame);
             Performance.DrawBeak(graphics, frame.Facing, frame.Beak);
         });
         drawnPosition = position;
@@ -255,9 +362,7 @@ internal sealed class DesktopPet : ApplicationContext
         grabCursor = Cursor.Position;
         grabOffset = new Point(grabCursor.X - position.X, grabCursor.Y - position.Y);
         dragging = true;
-        performance = null;
-        sound.Stop();
-        effects.Hide();
+        StopAction();
         Native.SetCapture(pet.Handle);
     }
 
@@ -274,6 +379,7 @@ internal sealed class DesktopPet : ApplicationContext
         if (Native.GetCapture() == pet.Handle) Native.ReleaseCapture();
         MoveWithMouse(cursor);
         position = FitOnScreen(position);
+        ScheduleFlight(Time);
         Save();
         if (Math.Abs(cursor.X - grabCursor.X) + Math.Abs(cursor.Y - grabCursor.Y) > 5)
             Start(Act.Landing, Time);
@@ -306,11 +412,12 @@ internal sealed class DesktopPet : ApplicationContext
     private void ToggleQuiet()
     {
         quiet = !quiet;
-        performance = null;
-        effects.Hide();
-        sound.Stop();
+        StopAction();
+        position = FitOnScreen(position);
         reading.Reset(Time);
         nextActAt = Time + 14;
+        nextFireflyAt = Time + 9;
+        ScheduleFlight(Time);
         UpdateMenu();
         Save();
     }
@@ -321,7 +428,7 @@ internal sealed class DesktopPet : ApplicationContext
         actionsItem.Enabled = !quiet;
     }
 
-    private void Save() => new PetSettings(position, quiet).Save();
+    private void Save() => new PetSettings(flight?.Origin ?? position, quiet).Save();
 
     protected override void Dispose(bool disposing)
     {
@@ -335,6 +442,7 @@ internal sealed class DesktopPet : ApplicationContext
             menu.Dispose();
             icon.Dispose();
             sound.Dispose();
+            flame.Dispose();
             effects.Dispose();
             pet.Dispose();
             sprites.Dispose();

@@ -2,14 +2,16 @@ using System.Drawing.Drawing2D;
 
 namespace Kras;
 
-internal enum Act { Beak, Flame, Knock, Wave, Jump, Scarf, Doze, Dance, Curious, Landing }
-internal readonly record struct PetFrame(Pose Pose, int X = 0, int Y = 0, int Facing = 1, float Beak = 0);
+internal enum Act { Beak, Flame, Knock, Wave, Jump, Scarf, Doze, Dance, Curious, Landing, Ruffle, Sneeze, Firefly }
+internal readonly record struct PetFrame(Pose Pose, int X = 0, int Y = 0, int Facing = 1, float Beak = 0,
+    float Wingbeat = 0, float WingSpread = 0, float Tilt = 0);
 
-internal sealed class Performance(Act act, double started, int facing)
+internal sealed class Performance(Act act, double started, int facing, bool automatic)
 {
     public Act Act { get; } = act;
     public double Started { get; } = started;
     public int Facing { get; } = facing;
+    public bool Automatic { get; } = automatic;
     private static readonly int[] SleepFrames = [0, 1, 2, 3, 4, 4, 4, 5, 6, 7];
     private static readonly int[] ScarfFrames = [0, 1, 2, 3, 2, 3, 4, 5];
     private static readonly int[] WaveFrames = [0, 1, 2, 2, 1, 2, 3];
@@ -32,9 +34,10 @@ internal sealed class Performance(Act act, double started, int facing)
 
     public double Duration => Act switch
     {
-        Act.Beak => 0.78, Act.Flame => 1.65, Act.Knock => 1.95, Act.Wave => 1.14,
+        Act.Beak => 0.78, Act.Flame => 1.85, Act.Knock => 1.95, Act.Wave => 1.14,
         Act.Jump => 0.8, Act.Scarf => 1.54, Act.Doze => 4.9, Act.Dance => 2.65,
-        Act.Curious => 1.7, Act.Landing => 0.49, _ => 0
+        Act.Curious => 1.7, Act.Landing => 0.49, Act.Ruffle => 1.42, Act.Sneeze => 1.6,
+        Act.Firefly => 2.8, _ => 0
     };
 
     private Pose Profile => SpriteSheet.Look(Facing > 0 ? 4 : 12);
@@ -47,8 +50,8 @@ internal sealed class Performance(Act act, double started, int facing)
                 float click = Math.Max(Pulse(t, 0.19, 0.10), Pulse(t, 0.47, 0.10));
                 return new(Profile, 0, (int)Math.Round(click * 2), Facing, click);
             case Act.Flame:
-                return new(Profile, -(int)Math.Round(6 * Pulse(t, 0.22, 0.22)) * Facing, 0, Facing,
-                    Math.Clamp((float)((t - 0.12) * 7), 0, 1) * Math.Clamp((float)((1.0 - t) * 5), 0, 1));
+                return new(Profile, -(int)Math.Round(5 * Pulse(t, 0.29, 0.19)) * Facing, 0, Facing,
+                    Math.Clamp((float)((t - 0.16) * 9), 0, 1) * Math.Clamp((float)((0.97 - t) * 8), 0, 1));
             case Act.Knock:
                 float strike = Pulse(t, 0.46, 0.14);
                 int recoil = (int)Math.Round(5 * Pulse(t, 0.61, 0.14));
@@ -74,6 +77,20 @@ internal sealed class Performance(Act act, double started, int facing)
                 return new(new Pose(8, Cell(CuriousFrames, t, 0.24)));
             case Act.Landing:
                 return new(new Pose(4, t < 0.08 ? 3 : 4), 0, (int)(Pulse(t, 0.12, 0.12) * 4));
+            case Act.Ruffle:
+                float shake = (float)(Math.Sin(t * Math.Tau * 8) * Pulse(t, 0.54, 0.4));
+                return new(new Pose(4, t < 0.26 ? 1 : t < 0.94 ? 2 : 4),
+                    X: (int)(shake * 10), Y: -(int)(Math.Abs(shake) * 5));
+            case Act.Sneeze:
+                if (t < 0.59) return new(new Pose(8, t < 0.25 ? 1 : 2), 0, -(int)(5 * Pulse(t, 0.5, 0.24)));
+                float sneeze = Pulse(t, 0.66, 0.14);
+                return sneeze > 0.15 ? new(Profile, Facing * (int)(sneeze * 9), 0, Facing, sneeze) :
+                    new(new Pose(t < 0.95 ? 8 : 0, t < 0.95 ? 5 : 0));
+            case Act.Firefly:
+                var target = Firefly(t);
+                var look = Math.Atan2(target.X - 97, 77 - target.Y);
+                if (t > 2.24) return new(new Pose(8, t < 2.53 ? 4 : 5));
+                return new(SpriteSheet.Look(((int)Math.Round(look * 8 / Math.PI) + 16) % 16));
             default:
                 return new(new Pose(0, 0));
         }
@@ -100,9 +117,6 @@ internal sealed class Performance(Act act, double started, int facing)
     {
         switch (Act)
         {
-            case Act.Flame:
-                DrawFlame(g, t);
-                break;
             case Act.Knock:
                 if (t >= 0.46) DrawCrack(g, t - 0.46);
                 break;
@@ -125,70 +139,65 @@ internal sealed class Performance(Act act, double started, int facing)
             case Act.Curious:
                 DrawCurious(g, t);
                 break;
+            case Act.Ruffle:
+                DrawFeathers(g, t - 0.32);
+                break;
+            case Act.Sneeze:
+                var beak = BeakOrigin(Facing);
+                DrawSparks(g, new(beak.X + Facing * 18, beak.Y), t - 0.63, 0.55, 9, 54);
+                break;
+            case Act.Firefly:
+                DrawFirefly(g, t);
+                break;
         }
     }
 
-    private void DrawFlame(Graphics g, double t)
+    private PointF Firefly(double time)
     {
-        var age = t - 0.29;
-        if (age < 0) return;
-        var origin = BeakOrigin(Facing);
-        var state = g.Save();
-        g.TranslateTransform(origin.X + Facing * 2, origin.Y + 1);
-        g.ScaleTransform(Facing, 1);
-        if (age < 0.67)
-        {
-            var power = Math.Min(1, Math.Min(age * 9, (0.67 - age) * 7));
-            var length = (float)(25 + 109 * power);
-            FillTongue(g, length * 1.08f, (float)(25 * power), -1, age + 0.26,
-                Color.FromArgb(0, 246, 86, 10), Color.FromArgb(82, 255, 152, 20));
-            FillTongue(g, length * (0.75f + (float)Math.Sin(age * 48) * 0.09f), (float)(10 * power),
-                -8, age + 0.48, Color.FromArgb(104, 239, 88, 15), Color.FromArgb(208, 255, 160, 30));
-            FillTongue(g, length, (float)(15 * power), -3, age, Color.FromArgb(196, 236, 82, 16),
-                Color.FromArgb(219, 255, 171, 33));
-            FillTongue(g, length * 0.83f, (float)(11 * power), 1, age + 0.31, Color.FromArgb(255, 154, 26),
-                Color.FromArgb(244, 255, 224, 89));
-            FillTongue(g, length * 0.52f, (float)(6 * power), 2, age + 0.52, Color.FromArgb(255, 210, 45),
-                Color.FromArgb(254, 255, 251, 195));
-        }
-
-        for (int i = 0; i < 27; i++)
-        {
-            var local = age - i * 0.025;
-            if (local < 0 || local > 0.72) continue;
-            var x = (float)((82 + Noise(i, 2) * 120) * local);
-            var y = (float)((Noise(i, 3) - 0.5) * 63 * local - 15 * local * local);
-            var radius = (float)((1.6 + Noise(i, 4) * 3.5) * (1 - local));
-            var alpha = (int)(234 * (1 - local / 0.72));
-            using var brush = new SolidBrush(Color.FromArgb(alpha, 255, (int)(125 + 115 * Noise(i, 5)), 37));
-            g.FillEllipse(brush, x - radius, y - radius, radius * 2, radius * 2);
-        }
-
-        for (int i = 0; i < 3; i++)
-        {
-            var local = (age - 0.64 - i * 0.14) * 1.5;
-            if (local < 0 || local >= 1) continue;
-            var size = 5 + (float)local * 15;
-            using var smoke = new Pen(Color.FromArgb((int)(125 * (1 - local)), 192, 178, 169), 2.3f);
-            g.DrawEllipse(smoke, (float)(8 + local * 36) - size / 2,
-                (float)(-3 - local * 43) - size / 2, size, size * 0.83f);
-        }
-        g.Restore(state);
+        double progress = Math.Clamp(time / 2.65, 0, 1);
+        double orbit = progress * Math.Tau * 0.62 - 0.39;
+        return new PointF(96 + Facing * (float)(Math.Cos(orbit) * 88 + 19),
+            61 - (float)(Math.Sin(orbit) * 48 + Math.Sin(time * 10) * 6) - (float)(progress * progress * 24));
     }
 
-    private static void FillTongue(Graphics g, float length, float height, float y, double t, Color tip, Color core)
+    private void DrawFirefly(Graphics g, double t)
     {
-        if (height < 0.05f) return;
-        var flicker = (float)Math.Sin(t * 41) * height * 0.38f;
-        using var path = new GraphicsPath();
-        path.AddBezier(0, y, length * 0.22f, y - height, length * 0.67f, y - height * 1.2f,
-            length, y - height * 0.48f + flicker);
-        path.AddBezier(length, y - height * 0.48f + flicker, length * 0.71f, y + height * 0.14f,
-            length * 0.46f, y + height * 1.14f, length * 0.30f, y + height * 0.48f);
-        path.AddBezier(length * 0.30f, y + height * 0.48f, length * 0.18f, y + height * 0.67f, 4, y + 3, 0, y);
-        path.CloseFigure();
-        using var brush = new LinearGradientBrush(new PointF(0, y), new PointF(length, y), core, tip);
-        g.FillPath(brush, path);
+        for (int i = 8; i >= 0; i--)
+        {
+            var sample = t - i * 0.038;
+            if (sample < 0) continue;
+            var point = Firefly(sample);
+            var fade = Math.Clamp(Math.Min(sample * 6, (2.8 - t) * 3), 0, 1);
+            var twinkle = 0.78 + 0.22 * Math.Sin(sample * 24);
+            var alpha = (int)(fade * twinkle * (i == 0 ? 255 : 125 - i * 12));
+            if (i == 0) FlameEffect.Glow(g, point.X, point.Y, 19, 16, Color.FromArgb(alpha * 2 / 3, 241, 255, 119));
+            using var brush = new SolidBrush(Color.FromArgb(alpha, 255, 251, i == 0 ? 203 : 123));
+            Star(g, brush, point.X, point.Y, i == 0 ? 5.7f : 2.4f, i == 0 ? 2.6f : 1.1f);
+        }
+    }
+
+    private static void DrawFeathers(Graphics g, double age)
+    {
+        for (int i = 0; i < 5; i++)
+        {
+            var t = (float)((age - i * 0.07) / 0.79);
+            if (t is < 0 or >= 1) continue;
+            int side = i % 2 == 0 ? -1 : 1;
+            float x = 96 + side * (43 + 37 * t) + 6 * (float)Math.Sin(7 * t + i);
+            float y = 124 - i * 9 - 34 * t + 38 * t * t;
+            int alpha = (int)(230 * Math.Min(t * 10, 1 - t));
+            var state = g.Save();
+            g.TranslateTransform(x, y);
+            g.RotateTransform(side * (t * 180 + i * 13));
+            using var ink = new SolidBrush(Color.FromArgb(alpha, 231, 74, 34));
+            using var vein = new Pen(Color.FromArgb(alpha, 255, 182, 91), 0.8f);
+            using var feather = new GraphicsPath();
+            feather.AddBezier(0, 7, -7, 0, -4, -7, 3, -9);
+            feather.AddBezier(3, -9, 7, -5, 6, 2, 0, 7);
+            g.FillPath(ink, feather);
+            g.DrawLine(vein, -1, 8, 2, -6);
+            g.Restore(state);
+        }
     }
 
     private void DrawCrack(Graphics g, double age)

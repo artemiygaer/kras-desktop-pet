@@ -7,7 +7,7 @@
     <Nullable>enable</Nullable>
     <ApplicationIcon>Kras.ico</ApplicationIcon>
     <AssemblyTitle>Крас</AssemblyTitle>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="../kras-original.png" LogicalName="Kras.SpriteSheet" />
