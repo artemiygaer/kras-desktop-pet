@@ -14,6 +14,38 @@ internal sealed partial class Performance
         Act.Beak => BeakClicks, Act.Knock => KnockClicks, Act.Worm => WormTaps, _ => []
     };
 
+    private void DrawHearts(Graphics g, double t)
+    {
+        using var heart = new GraphicsPath();
+        heart.AddBezier(0, 9, -18, -3, -7, -13, 0, -6);
+        heart.AddBezier(0, -6, 7, -13, 18, -3, 0, 9);
+        for (int i = 0; i < 3; i++)
+        {
+            double birth = 0.14 + 0.21 * i;
+            double age = (t - birth) / 1.08;
+            if (age <= 0 || age >= 1) continue;
+            var start = SpriteSheet.BodyPoint(Frame(birth), new(96 + Facing * 39, 59));
+            float x = start.X + Facing * (float)(22 + age * 26 + Math.Sin(age * 5 + i) * 8);
+            float y = start.Y - (float)(age * 78) + i * 4;
+            int alpha = (int)(255 * Smooth(age / 0.13) * Smooth((1 - age) / 0.34));
+            float scale = (float)((i == 1 ? 1.18 : 0.75) * Smooth(age / 0.18));
+            if (scale < 0.01f) continue;
+            var state = g.Save();
+            g.TranslateTransform(x, y);
+            g.RotateTransform(Facing * (i == 1 ? 14 : -9));
+            g.ScaleTransform(scale, scale);
+            FlameEffect.Glow(g, 0, 0, 21, 21, Color.FromArgb(alpha / 2, 255, 138, 92));
+            using var red = new LinearGradientBrush(new Point(0, -10), new Point(0, 10),
+                Color.FromArgb(alpha, 255, 133, 109), Color.FromArgb(alpha, 210, 26, 54));
+            using var rim = new Pen(Color.FromArgb(alpha, 255, 225, 160), 1.3f);
+            g.FillPath(red, heart);
+            g.DrawPath(rim, heart);
+            using var highlight = new SolidBrush(Color.FromArgb(alpha, 255, 248, 218));
+            g.FillEllipse(highlight, -6.5f, -6, 3.4f, 2.4f);
+            g.Restore(state);
+        }
+    }
+
     private PetFrame WormFrame(double t)
     {
         if (t >= 3.80)

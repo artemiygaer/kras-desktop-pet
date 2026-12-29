@@ -11,6 +11,7 @@ internal sealed class SpriteSheet : IDisposable
     public const int Width = 192, Height = 208;
     public static readonly Size Size = new(Width, Height);
     public static readonly Point Feet = new(96, 201);
+    public static readonly Size ShadowSize = new(136, 24);
     private static readonly Rectangle CellBounds = new(Point.Empty, Size);
     private static readonly int[] Columns = [6, 8, 8, 4, 5, 8, 6, 6, 6, 8, 8];
     private static readonly int[] RightStepRise = [2, 2, 9, 2, 0, 0, 2, 7];
@@ -18,11 +19,15 @@ internal sealed class SpriteSheet : IDisposable
     private readonly Bitmap[][] frames;
     private readonly Bitmap[] nearGaze;
     private readonly FlightSprite flightRight, flightLeft;
+    private readonly SideSprite side;
 
     public SpriteSheet()
     {
         using var stream = Resource("Kras.SpriteSheet");
-        using var sheet = new Bitmap(stream);
+        using var png = new Bitmap(stream);
+        // Decode the sheet once. Cloning regions directly from a PNG may re-decode it for each pose.
+        using var sheet = new Bitmap(png.Width, png.Height, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(sheet)) g.DrawImageUnscaled(png, Point.Empty);
         frames = Columns.Select((count, row) => Enumerable.Range(0, count)
             .Select(column => sheet.Clone(new Rectangle(column * Width, row * Height, Width, Height),
                 PixelFormat.Format32bppArgb)).ToArray()).ToArray();
@@ -40,6 +45,7 @@ internal sealed class SpriteSheet : IDisposable
 
         flightRight = new FlightSprite(Frame(FlightPose(1)), facing: 1);
         flightLeft = new FlightSprite(Frame(FlightPose(-1)), facing: -1);
+        side = new SideSprite(frames[1][0]);
     }
 
     public static Stream Resource(string name) =>
@@ -53,7 +59,7 @@ internal sealed class SpriteSheet : IDisposable
     public void Draw(Graphics graphics, PetFrame frame)
     {
         bool movable = frame.X != 0 || frame.Y != 0 || frame.Tilt != 0 || frame.Compression != 0 || frame.Lean != 0;
-        if (!movable && frame.WingSpread <= 0.02f && frame.Beak <= 0.04f)
+        if (!movable && frame.Side is null && frame.Blink == 0 && frame.WingSpread <= 0.02f && frame.Beak <= 0.04f)
         {
             graphics.DrawImage(Frame(frame.Pose), CellBounds, CellBounds, GraphicsUnit.Pixel);
             return;
@@ -65,10 +71,13 @@ internal sealed class SpriteSheet : IDisposable
             using var transform = BodyTransform(frame);
             graphics.MultiplyTransform(transform);
         }
-        if (frame.WingSpread > 0.02f)
+        if (frame.Side is { } pose)
+            side.Draw(graphics, pose, frame.Facing);
+        else if (frame.WingSpread > 0.02f)
             (frame.Facing > 0 ? flightRight : flightLeft).Draw(graphics, frame.WingSpread, frame.Wingbeat);
         else
             graphics.DrawImage(Frame(frame.Pose), CellBounds, CellBounds, GraphicsUnit.Pixel);
+        if (frame.Blink > 0) Eyelids.Draw(graphics, frames[0][3], frame.Pose, frame.Blink);
         Performance.DrawBeak(graphics, frame.Facing, frame.Beak);
         graphics.Restore(state);
     }
@@ -81,18 +90,20 @@ internal sealed class SpriteSheet : IDisposable
         return points[0];
     }
 
+    public static void DrawShadow(Graphics g, float contact)
+    {
+        float x = ShadowSize.Width / 2, y = ShadowSize.Height / 2;
+        FlameEffect.Glow(g, x, y, 65 - 10 * contact, 10, Color.FromArgb((int)(86 * contact), 46, 22, 24));
+        FlameEffect.Glow(g, x, y, 36, 4, Color.FromArgb((int)(104 * contact * contact), 38, 17, 15));
+    }
+
     private static Matrix BodyTransform(PetFrame frame)
     {
         // The lean shears the torso above the feet. Squash and stretch also leave the ground line fixed.
         float width = 1 + frame.Compression * 0.28f;
-        if (frame.FeetPivot) width -= 0.39f * Math.Min(1, Math.Abs(frame.Tilt) / 70);
         var transform = new Matrix(width, 0, -frame.Lean / Feet.Y, 1 - frame.Compression,
             frame.X + Feet.X * (1 - width) + frame.Lean, frame.Y + Feet.Y * frame.Compression);
-        if (frame.Tilt != 0)
-        {
-            var pivot = frame.FeetPivot ? new Point(Feet.X + frame.Facing * 10, Feet.Y - 1) : new Point(96, 118);
-            transform.RotateAt(frame.Tilt, pivot);
-        }
+        if (frame.Tilt != 0) transform.RotateAt(frame.Tilt, new Point(96, 118));
         return transform;
     }
 
@@ -130,6 +141,7 @@ internal sealed class SpriteSheet : IDisposable
     {
         flightRight.Dispose();
         flightLeft.Dispose();
+        side.Dispose();
         foreach (var frame in frames.SelectMany(row => row).Concat(nearGaze))
             frame.Dispose();
     }

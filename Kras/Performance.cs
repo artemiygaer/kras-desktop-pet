@@ -2,9 +2,10 @@ using System.Drawing.Drawing2D;
 
 namespace Kras;
 
-internal enum Act { Beak, Flame, Knock, Wave, Jump, Scarf, Doze, Wake, Dance, Curious, Landing, Ruffle, Sneeze, Firefly, Worm, WingGlow }
+internal enum Act { Beak, Flame, Knock, Wave, Jump, Scarf, Doze, Wake, Dance, Curious, Landing, Ruffle, Sneeze, Firefly, Worm, WingGlow, Pet }
 internal readonly record struct PetFrame(Pose Pose, int X = 0, int Y = 0, int Facing = 1, float Beak = 0,
-    float Wingbeat = 0, float WingSpread = 0, float Tilt = 0, float Compression = 0, bool FeetPivot = false, float Lean = 0);
+    float Wingbeat = 0, float WingSpread = 0, float Tilt = 0, float Compression = 0, float Lean = 0,
+    SidePose? Side = null, float Shadow = 1, float Blink = 0);
 
 internal sealed partial class Performance(Act act, double started, int facing, bool automatic)
 {
@@ -40,7 +41,7 @@ internal sealed partial class Performance(Act act, double started, int facing, b
         Act.Jump => 1.00, Act.Scarf => 1.54, Act.Doze => Automatic ? double.PositiveInfinity : NapDuration,
         Act.Wake => WakeDuration, Act.Dance => 2.65,
         Act.Curious => 1.7, Act.Landing => 0.49, Act.Ruffle => 1.42, Act.Sneeze => 1.6,
-        Act.Firefly => 2.8, Act.Worm => 4.65, Act.WingGlow => 3.28, _ => 0
+        Act.Firefly => 2.8, Act.Worm => 4.65, Act.WingGlow => 3.28, Act.Pet => 1.65, _ => 0
     };
 
     private Pose Profile => SpriteSheet.Look(Facing > 0 ? 4 : 12);
@@ -81,7 +82,8 @@ internal sealed partial class Performance(Act act, double started, int facing, b
                 int jumpPose = t < 0.19 || air >= 0.94 ? 0 : air < 0.28 ? 1 : air < 0.69 ? 2 : 3;
                 return new(new Pose(jumpPose == 0 ? 0 : 4, jumpPose), Y: JumpRise[jumpPose] - (int)(40 * Math.Sin(Math.PI * air)),
                     Compression: 0.145f * anticipation + 0.15f * cushion - 0.08f * extension,
-                    Lean: -7 * anticipation + 6 * extension + 8 * cushion);
+                    Lean: -7 * anticipation + 6 * extension + 8 * cushion,
+                    Shadow: 1 - 0.78f * (float)Math.Sin(Math.PI * air));
             case Act.Scarf:
                 float tug = Bump(t, 0.49, 0.25), lastTug = Bump(t, 0.94, 0.28);
                 return new(new Pose(7, Cell(ScarfFrames, t, 0.19)), Lean: 15 * tug - 14 * lastTug,
@@ -137,6 +139,13 @@ internal sealed partial class Performance(Act act, double started, int facing, b
                 return WormFrame(t);
             case Act.WingGlow:
                 return GlowFrame(t);
+            case Act.Pet:
+                float nuzzle = Bump(t, 0.32, 0.32) + 0.6f * Bump(t, 0.82, 0.40);
+                float delight = (float)(Smooth(t / 0.2) * Smooth((1.36 - t) / 0.36));
+                var smile = t < 0.12 ? new Pose(0, 1) : t < 1.14 ? new Pose(8, 5)
+                    : t < 1.25 ? new Pose(0, 4) : new Pose(0, 0);
+                return new(smile, Lean: Facing * (8 * delight + 9 * nuzzle),
+                    Tilt: Facing * (3 * delight - 3 * nuzzle), Compression: 0.115f * nuzzle - 0.035f * delight);
             default:
                 return new(new Pose(0, 0));
         }
@@ -212,6 +221,9 @@ internal sealed partial class Performance(Act act, double started, int facing, b
                 break;
             case Act.WingGlow:
                 DrawWingGlow(g, t);
+                break;
+            case Act.Pet:
+                DrawHearts(g, t);
                 break;
         }
     }
