@@ -6,6 +6,27 @@ namespace Kras;
 
 internal readonly record struct Pose(int Row, int Column, int EyeDirection = -1);
 
+// Keep the source coordinates but transform only the pixels belonging to each joint.
+internal readonly record struct SpritePart(Bitmap Image, Rectangle Bounds) : IDisposable
+{
+    public static SpritePart Cut(Bitmap source, Point[] edge)
+    {
+        var bounds = Rectangle.FromLTRB(edge.Min(p => p.X), edge.Min(p => p.Y), edge.Max(p => p.X), edge.Max(p => p.Y));
+        var result = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppPArgb);
+        using var g = Graphics.FromImage(result);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        using var paint = new TextureBrush(source);
+        g.TranslateTransform(-bounds.X, -bounds.Y);
+        g.FillPolygon(paint, edge);
+        return new SpritePart(result, bounds);
+    }
+
+    public void Draw(Graphics g, float x = 0, float y = 0) =>
+        g.DrawImage(Image, x + Bounds.X, y + Bounds.Y, Image.Width, Image.Height);
+
+    public void Dispose() => Image.Dispose();
+}
+
 internal sealed class SpriteSheet : IDisposable
 {
     public const int Width = 192, Height = 208;
@@ -14,11 +35,9 @@ internal sealed class SpriteSheet : IDisposable
     public static readonly Size ShadowSize = new(136, 24);
     private static readonly Rectangle CellBounds = new(Point.Empty, Size);
     private static readonly int[] Columns = [6, 8, 8, 4, 5, 8, 6, 6, 6, 8, 8];
-    private static readonly int[] RightStepRise = [2, 2, 9, 2, 0, 0, 2, 7];
-    private static readonly int[] LeftStepRise = [2, 1, 13, 13, 0, 0, 5, 2];
     private readonly Bitmap[][] frames;
     private readonly Bitmap[] nearGaze;
-    private readonly FlightSprite flightRight, flightLeft;
+    private readonly FrontSprite front;
     private readonly SideSprite side;
 
     public SpriteSheet()
@@ -43,8 +62,7 @@ internal sealed class SpriteSheet : IDisposable
             return frame;
         }).ToArray();
 
-        flightRight = new FlightSprite(Frame(FlightPose(1)), facing: 1);
-        flightLeft = new FlightSprite(Frame(FlightPose(-1)), facing: -1);
+        front = new FrontSprite(frames);
         side = new SideSprite(frames[1][0]);
     }
 
@@ -59,7 +77,7 @@ internal sealed class SpriteSheet : IDisposable
     public void Draw(Graphics graphics, PetFrame frame)
     {
         bool movable = frame.X != 0 || frame.Y != 0 || frame.Tilt != 0 || frame.Compression != 0 || frame.Lean != 0;
-        if (!movable && frame.Side is null && frame.Blink == 0 && frame.WingSpread <= 0.02f && frame.Beak <= 0.04f)
+        if (!movable && frame.Side is null && frame.Front is null && frame.Blink == 0)
         {
             graphics.DrawImage(Frame(frame.Pose), CellBounds, CellBounds, GraphicsUnit.Pixel);
             return;
@@ -73,12 +91,13 @@ internal sealed class SpriteSheet : IDisposable
         }
         if (frame.Side is { } pose)
             side.Draw(graphics, pose, frame.Facing);
-        else if (frame.WingSpread > 0.02f)
-            (frame.Facing > 0 ? flightRight : flightLeft).Draw(graphics, frame.WingSpread, frame.Wingbeat);
+        else if (frame.Front is { } stance)
+            front.Draw(graphics, frame, stance);
         else
+        {
             graphics.DrawImage(Frame(frame.Pose), CellBounds, CellBounds, GraphicsUnit.Pixel);
-        if (frame.Blink > 0) Eyelids.Draw(graphics, frames[0][3], frame.Pose, frame.Blink);
-        Performance.DrawBeak(graphics, frame.Facing, frame.Beak);
+            if (frame.Blink > 0) Eyelids.Draw(graphics, frames[0][3], frame.Pose, frame.Blink);
+        }
         graphics.Restore(state);
     }
 
@@ -110,10 +129,6 @@ internal sealed class SpriteSheet : IDisposable
     public static Pose Look(int direction) => new(9 + direction / 8, direction % 8);
     public static Pose FlightPose(int facing) => Look(facing > 0 ? 4 : 12);
 
-    public static PetFrame Step(int facing, int step) => facing > 0
-        ? new(new Pose(1, step), Y: RightStepRise[step], Facing: facing)
-        : new(new Pose(2, step), Y: LeftStepRise[step], Facing: facing);
-
     private static void ShiftPupil(Bitmap source, Bitmap frame, Point center, int radius, float dx, float dy)
     {
         for (int y = -radius; y <= radius; y++)
@@ -139,8 +154,7 @@ internal sealed class SpriteSheet : IDisposable
 
     public void Dispose()
     {
-        flightRight.Dispose();
-        flightLeft.Dispose();
+        front.Dispose();
         side.Dispose();
         foreach (var frame in frames.SelectMany(row => row).Concat(nearGaze))
             frame.Dispose();

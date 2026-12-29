@@ -43,10 +43,12 @@ internal sealed class DesktopPet : ApplicationContext
         (Act.Wave, "Помахать крылом"), (Act.Jump, "Подпрыгнуть"), (Act.Scarf, "Поправить шарф"),
         (Act.Doze, "Вздремнуть"), (Act.Dance, "Потанцевать"), (Act.Curious, "Полюбопытствовать"),
         (Act.Ruffle, "Встряхнуть перья"), (Act.Sneeze, "Чихнуть"), (Act.Firefly, "Поймать светлячка"),
-        (Act.Pet, "Погладить")
+        (Act.Pet, "Погладить"), (Act.Stretch, "Потянуться"),
+        (Act.Bubbles, "Пустить мыльные пузыри"), (Act.Snowflake, "Поймать снежинку")
     ];
     private static readonly Act[] Spontaneous =
-        [Act.Beak, Act.Wave, Act.Scarf, Act.Jump, Act.Ruffle, Act.Curious, Act.Dance, Act.Flame, Act.Sneeze, Act.Beak];
+        [Act.Beak, Act.Wave, Act.Scarf, Act.Jump, Act.Ruffle, Act.Curious, Act.Dance, Act.Flame, Act.Sneeze,
+            Act.Stretch, Act.Bubbles, Act.Snowflake];
 
     private readonly SpriteSheet sprites = new();
     private readonly LayeredWindow shadow = new("Крас — тень", ScaleSize(SpriteSheet.ShadowSize, LargePercent), passThrough: true);
@@ -200,7 +202,7 @@ internal sealed class DesktopPet : ApplicationContext
             var flightElapsed = now - activeFlight.Started;
             if (flightElapsed < 0)
             {
-                FaceDestination(activeFlight.Destination, dt, now);
+                TurnTo(Math.Sign(activeFlight.Destination.X - position.X), dt, now);
                 return;
             }
             if (flightElapsed < activeFlight.Duration)
@@ -219,7 +221,7 @@ internal sealed class DesktopPet : ApplicationContext
             double elapsedWalk = now - activeWalk.Started;
             if (elapsedWalk < 0)
             {
-                FaceDestination(activeWalk.Destination, dt, now);
+                TurnTo(Math.Sign(activeWalk.Destination.X - position.X), dt, now);
                 return;
             }
             if (elapsedWalk < activeWalk.Duration)
@@ -235,24 +237,25 @@ internal sealed class DesktopPet : ApplicationContext
             FinishMove(activeWalk.Destination, now);
         }
 
-        if (mouseIdleFor >= SleepAfter && !dragging)
+        if (performance is { } finished && now - finished.Started >= finished.Duration)
         {
-            if (performance is not { Act: Act.Doze, Automatic: true })
+            if (drawnFrame is { Pose.Row: 9 or 10 } last)
             {
-                StopAction();
-                performance = new Performance(Act.Doze, now, 1, automatic: true);
+                direction = (last.Pose.Row - 9) * 8 + last.Pose.Column;
+                angle = direction * Math.PI / 8;
             }
+            blinkAt = Math.Max(blinkAt, now + 0.55);
+            StopAction();
         }
-        else if (performance is { Act: Act.Doze, Automatic: true })
+        if (mouseIdleFor >= SleepAfter && !dragging && performance is null)
+            performance = new Performance(Act.Doze, now, 1, automatic: true);
+        else if (mouseIdleFor < SleepAfter && performance is { Act: Act.Doze, Automatic: true } nap)
         {
             StopAction();
-            performance = new Performance(Act.Wake, now, 1, automatic: true);
+            performance = Performance.WakeFrom(nap, now);
             ScheduleFlight(now);
             nextActAt = now + 14;
         }
-        else if (performance is { } finished && (now - finished.Started >= finished.Duration ||
-            finished.Act == Act.Firefly && finished.Automatic && !mouseIdle))
-            StopAction();
 
         if (!quiet && !dragging && performance is null && !menu.Visible)
             PickAction(now, mouseIdle, cursor);
@@ -263,7 +266,7 @@ internal sealed class DesktopPet : ApplicationContext
         {
             if (dragging && lifted && !quiet)
             {
-                Redraw(new PetFrame(new Pose(4, 2), Y: 15, Tilt: 13 * swing, Lean: -5 * swing, Shadow: 0));
+                Redraw(Performance.LandingFrame(0, swing));
                 return;
             }
             var gaze = TrackGaze(cursor, mouseIdle && !dragging, dt, now);
@@ -277,8 +280,14 @@ internal sealed class DesktopPet : ApplicationContext
             return;
         }
 
-        double elapsed = now - act.Started;
+        if (now < act.Started && Performance.StartsInProfile(act.Act))
+        {
+            TurnTo(act.Facing, dt, now);
+            return;
+        }
+        double elapsed = Math.Max(0, now - act.Started);
         var frame = act.Frame(elapsed);
+        if (quiet && act.Act == Act.Wake) frame = frame with { Front = null };
         Redraw(frame);
         var cues = act.SoundCues;
         if (nextSound < cues.Length && elapsed >= cues[nextSound])
@@ -287,16 +296,10 @@ internal sealed class DesktopPet : ApplicationContext
             sound.Play(act.Act != Act.Beak);
         }
 
-        if (quiet || act.Act is Act.Beak or Act.Wave or Act.Scarf or Act.Wake)
+        if (quiet || !act.HasOverlay)
             return;
 
-        PaintEffect(graphics =>
-        {
-            if (act.Act == Act.Flame)
-                flame.Draw(graphics, elapsed, frame);
-            else
-                act.DrawEffect(graphics, elapsed);
-        });
+        PaintEffect(graphics => act.DrawEffect(graphics, elapsed, flame));
     }
 
     private void PaintEffect(Action<Graphics> draw)
@@ -351,7 +354,9 @@ internal sealed class DesktopPet : ApplicationContext
         StopAction();
         if (interruptedMove) FinishMove(position, now);
         nextSound = 0;
-        performance = new Performance(act, now, DirectionForEffect(act, now - mouseMovedAt < MouseAttentionSeconds), automatic);
+        int facing = DirectionForEffect(act, now - mouseMovedAt < MouseAttentionSeconds);
+        bool turn = Performance.StartsInProfile(act) && drawnFrame?.Pose != SpriteSheet.FlightPose(facing);
+        performance = new Performance(act, turn ? now + TurnTime : now, facing, automatic) { ReleaseSwing = swing };
         nextActAt = now + Random.Shared.Next(29, 59);
     }
 
@@ -380,10 +385,10 @@ internal sealed class DesktopPet : ApplicationContext
         return true;
     }
 
-    private void FaceDestination(Point destination, double dt, double now)
+    private void TurnTo(int facing, double dt, double now)
     {
         var target = position + new Size(Scale(Face));
-        target.X += Scale(250) * Math.Sign(destination.X - position.X);
+        target.X += Scale(250) * facing;
         blinkAt = Math.Max(blinkAt, now + 0.5);
         Redraw(TrackGaze(target, false, dt, now));
     }
@@ -416,7 +421,7 @@ internal sealed class DesktopPet : ApplicationContext
         var anchor = face.X;
         var area = Screen.FromPoint(face).Bounds;
         int left = anchor - area.Left, right = area.Right - anchor;
-        int room = Scale(act == Act.Flame ? 215 : 155);
+        int room = Scale(act is Act.Flame or Act.Bubbles ? 245 : 155);
         if (Math.Min(left, right) < room) return left > right ? -1 : 1;
         return mouseAttention ? (Cursor.Position.X < anchor ? -1 : 1) : (direction > 8 ? -1 : 1);
     }

@@ -98,12 +98,73 @@ foreach (int side in new[] { -1, 1 })
 for (int i = 0; i < 16; i++)
     foreach (float blink in new[] { 0.48f, 1f, 0.36f })
         Render(new PetFrame(SpriteSheet.Look(i), Blink: blink), 1);
-var pet = new Performance(Act.Pet, 0, 1, false);
-for (double t = 0; t < pet.Duration; t += 0.03)
+using var effects = new Bitmap(540, 338);
+using var overlay = Graphics.FromImage(effects);
+using var flame = new FlameEffect();
+overlay.SmoothingMode = SmoothingMode.AntiAlias;
+overlay.TranslateTransform(174, 76);
+var nap = new Performance(Act.Doze, 0, 1, true);
+Check(double.IsPositiveInfinity(nap.Duration), "An idle nap should wait for input");
+foreach (double time in new[] { 0.1, 0.48, 1.21, 86.0 })
 {
-    Render(pet.Frame(t), 1);
-    pet.DrawEffect(g, t);
+    var waking = Performance.WakeFrom(nap, time);
+    var first = waking.Frame(time - waking.Started);
+    Check(time >= 0.67 || first.Pose != new Pose(5, 5), "Interrupted nod jumped into deep sleep");
+    Render(first, 1);
+}
+foreach (float swing in new[] { -1f, 0f, 1f })
+{
+    var landing = new Performance(Act.Landing, 0, 1, false) { ReleaseSwing = swing };
+    Check(landing.Frame(0) == Performance.LandingFrame(0, swing), "Release discontinuity");
+    Check(landing.Frame(landing.Duration) is { Y: 0, Tilt: 0, Shadow: 1 }, "Landing did not settle");
+    Render(landing.Frame(0), 1.3f);
+}
+foreach (Act action in Enum.GetValues<Act>())
+foreach (int side in new[] { -1, 1 })
+{
+    var scene = new Performance(action, 0, side, false);
+    Check(double.IsFinite(scene.Duration) && scene.Duration > 0, "Invalid duration");
+    foreach (var cue in scene.SoundCues)
+    {
+        Check(cue > 0 && cue < scene.Duration, "Sound cue outside scene");
+        if (action == Act.Beak)
+            Check(scene.Frame(cue).Beak == 0 && scene.Frame(cue - 0.07).Beak > 0.9f, "Late beak click");
+        else
+        {
+            var contact = Performance.Mouth(scene.Frame(cue));
+            Check(side * (contact.X - Performance.Mouth(scene.Frame(cue - 0.06)).X) > 5, "Missed strike");
+        }
+    }
+
+    int samples = (int)Math.Ceiling(scene.Duration * 24);
+    for (int i = 0; i <= samples; i++)
+    {
+        double t = i * scene.Duration / samples;
+        var frame = scene.Frame(t);
+        if (action == Act.Dance && frame.Front is { } dance && Math.Abs(dance.Kick) > 0.8f)
+            Check(frame.Y == 0 && dance.Kick * frame.Lean < 0, "Weight on lifted foot");
+        if (action == Act.Wave && t is > 0.45 and < 1)
+            Check(frame.Front is { } wave && (wave.Right - wave.Left) * side > 70, "Waving on wrong side");
+        Check(frame.Shadow is >= 0 and <= 1 && frame.Blink is >= 0 and <= 1, "Invalid opacity");
+        try
+        {
+            Render(frame, 0.7f);
+            Render(frame, 1);
+            Render(frame, 1.3f);
+            overlay.Clear(Color.Transparent);
+            scene.DrawEffect(overlay, t, flame);
+            overlay.Flush();
+            for (int x = 0; x < effects.Width; x++)
+                Check(effects.GetPixel(x, 0).A == 0 && effects.GetPixel(x, effects.Height - 1).A == 0, "Effect clipped vertically");
+            for (int y = 0; y < effects.Height; y++)
+                Check(effects.GetPixel(0, y).A == 0 && effects.GetPixel(effects.Width - 1, y).A == 0, "Effect clipped horizontally");
+        }
+        catch (Exception error)
+        {
+            throw new InvalidOperationException($"{action} facing {side} at {t:F3}s", error);
+        }
+    }
 }
 var old = JsonSerializer.Deserialize<PetSettings>("""{"Quiet":true,"Size":1}""");
 Check(old is { Quiet: true, Stay: false, Size: PetSize.Small }, "Old settings");
-Console.WriteLine($"Passed walk, flight, gaze, interaction and settings checks. Rendered {frames} frames.");
+Console.WriteLine($"Passed walk, flight, gaze, settings and {Enum.GetValues<Act>().Length} scene checks. Rendered {frames} frames.");

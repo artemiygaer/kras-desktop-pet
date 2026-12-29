@@ -1,5 +1,6 @@
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using static Kras.SpritePart;
 
 namespace Kras;
 
@@ -11,7 +12,7 @@ internal readonly record struct SidePose(Foot Near, Foot Far, float Rise = 0, fl
 
 internal sealed class SideSprite : IDisposable
 {
-    private readonly Part head, body, lining, wing;
+    private readonly SpritePart head, body, lining, wing;
     private readonly Bitmap foot, farFoot;
     private readonly Bitmap primary, secondary, covert, tail;
 
@@ -43,23 +44,6 @@ internal sealed class SideSprite : IDisposable
         tail = Feather(55, 19, 0xe83919, 0x790f19);
     }
 
-    private readonly record struct Part(Bitmap Image, Rectangle Bounds) : IDisposable
-    {
-        public void Dispose() => Image.Dispose();
-    }
-
-    private static Part Cut(Bitmap source, Point[] edge)
-    {
-        var bounds = Rectangle.FromLTRB(edge.Min(p => p.X), edge.Min(p => p.Y), edge.Max(p => p.X), edge.Max(p => p.Y));
-        var result = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppPArgb);
-        using var g = Graphics.FromImage(result);
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        using var paint = new TextureBrush(source);
-        g.TranslateTransform(-bounds.X, -bounds.Y);
-        g.FillPolygon(paint, edge);
-        return new Part(result, bounds);
-    }
-
     public static PointF Beak(SidePose pose, int facing)
     {
         float angle = pose.Nod * MathF.PI / 180;
@@ -84,7 +68,7 @@ internal sealed class SideSprite : IDisposable
             DrawLeg(g, pose.Far, pose, far: true);
             DrawLeg(g, pose.Near, pose, far: false);
         }
-        DrawPart(g, lining, 6 * pose.Tuck, y - 133);
+        lining.Draw(g, 6 * pose.Tuck, y - 133);
         var torso = g.Save();
         g.TranslateTransform(100, y);
         g.RotateTransform(pose.Pitch);
@@ -98,14 +82,14 @@ internal sealed class SideSprite : IDisposable
         // A shaded patch of plumage behind the folded wing becomes visible on the upstroke.
         Place(g, secondary, 105, 121, -17, 1, 1);
         Place(g, covert, 89, 134, -16, 1, 1);
-        DrawPart(g, body);
+        body.Draw(g);
         g.Restore(torso);
 
         var neck = g.Save();
         g.TranslateTransform(102 + pose.Reach, y - 5 - pose.HeadLift);
         g.RotateTransform(pose.Nod);
         g.TranslateTransform(-102, -119);
-        DrawPart(g, head);
+        head.Draw(g);
         g.Restore(neck);
         DrawWing(g, pose, 85, y + 7, far: false);
         g.Restore(state);
@@ -152,13 +136,10 @@ internal sealed class SideSprite : IDisposable
         {
             g.RotateTransform(34);
             g.TranslateTransform(-85, -131);
-            DrawPart(g, wing);
+            wing.Draw(g);
         }
         g.Restore(state);
     }
-
-    private static void DrawPart(Graphics g, Part part, float x = 0, float y = 0) =>
-        g.DrawImage(part.Image, x + part.Bounds.X, y + part.Bounds.Y, part.Image.Width, part.Image.Height);
 
     private static void Place(Graphics g, Bitmap feather, float x, float y, float angle, float length, float width)
     {
