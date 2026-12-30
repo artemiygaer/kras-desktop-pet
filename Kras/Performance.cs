@@ -20,7 +20,31 @@ internal sealed partial class Performance(Act act, double started, int facing, b
     public float ReleaseSwing { get; init; }
     public static bool StartsInProfile(Act act) =>
         act is Act.Beak or Act.Knock or Act.Flame or Act.Worm or Act.Sneeze or Act.Bubbles;
-    public bool HasOverlay => Act is not (Act.Wave or Act.Wake or Act.Stretch);
+    public bool IsSleeping(double t) => Act == Act.Doze && t >= DozeEntry && t < Duration - WakeDuration;
+    public bool HasOverlay(double t) => Act switch
+    {
+        Act.Wave or Act.Wake or Act.Stretch => false,
+        Act.Doze => t >= DozeEntry && (Automatic || t < NapDuration - WakeDuration),
+        Act.Beak => t >= BeakClicks[0] && t < BeakClicks[^1] + 0.16,
+        Act.Knock => t >= KnockClicks[0] && t < KnockClicks[0] + 1.44,
+        Act.Scarf => t is >= 1.50 and < 2.02,
+        Act.Jump => t >= JumpContact && t < JumpContact + 0.25,
+        Act.Landing => t >= DropContact && t < DropContact + 0.4,
+        Act.Curious => t is >= 0.25 and < 1.87,
+        Act.Flame => t >= 0.28,
+        Act.Worm => t >= WormTaps[0],
+        _ => true
+    };
+
+    // Logical bounds relative to the sprite. Avoid uploading a full effects surface for small gestures.
+    public Rectangle? OverlayBounds => Act switch
+    {
+        Act.Doze => new(108, -32, 112, 132),
+        Act.Jump or Act.Landing or Act.Dance => new(14, 156, 164, 94),
+        Act.Scarf => new(72, 96, 76, 80),
+        Act.Beak or Act.Curious => new(-32, -40, 256, 200),
+        _ => null
+    };
     private const double DozeEntry = 1.05, WakeDuration = 0.88, NapDuration = 5.85;
     private const double Takeoff = 0.24, JumpContact = 0.80, SneezeContact = 0.78, DropContact = 0.10;
     private const double DanceBeat = 0.39;
@@ -108,7 +132,8 @@ internal sealed partial class Performance(Act act, double started, int facing, b
                         Lean: -7 * drift, Compression: 0.07f * drift - 0.025f * Bump(t, 0.38, 0.2));
                 if (!Automatic && t >= NapDuration - WakeDuration)
                     return WakingFrame(t - (NapDuration - WakeDuration));
-                float breathing = (float)Math.Sin((t - DozeEntry) * Math.Tau / 2.65);
+                // Subpixel changes smaller than one breathing step reuse the previous window.
+                float breathing = (float)(Math.Round(6 * Math.Sin((t - DozeEntry) * Math.Tau / 2.65)) / 6);
                 return new(new Pose(5, breathing < -0.5 ? 4 : 3),
                     Lean: -7 + 2 * breathing, Compression: 0.07f + 0.018f * breathing);
             case Act.Wake:
@@ -419,7 +444,7 @@ internal sealed partial class Performance(Act act, double started, int facing, b
 
     private void DrawSleep(Graphics g, double t)
     {
-        using var font = new Font("Segoe UI", 13, FontStyle.Bold, GraphicsUnit.Pixel);
+        ReadOnlySpan<PointF> letter = [new(4, 7), new(9, 7), new(4, 13), new(9, 13)];
         var spot = SpriteSheet.BodyPoint(Frame(t), new(132, 44));
         for (int i = 0; i < 3; i++)
         {
@@ -428,16 +453,19 @@ internal sealed partial class Performance(Act act, double started, int facing, b
             double fade = Automatic ? 1 : Smooth((NapDuration - WakeDuration - t) / 0.44);
             var alpha = (int)(227 * fade * Window(age, 0, 1.95, 0.32, 0.56));
             if (alpha == 0) continue;
-            using var ink = new SolidBrush(Color.FromArgb(alpha, 213, 227, 255));
-            using var shadow = new SolidBrush(Color.FromArgb(alpha * 2 / 3, 56, 49, 90));
+            using var ink = new Pen(Color.FromArgb(alpha * 2 / 3, 56, 49, 90), 1.65f)
+                { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round };
             float x = spot.X + (float)(17 * age + 3 * Math.Sin(5 * age)), y = spot.Y - (float)(28 * age);
             var state = g.Save();
             g.TranslateTransform(x, y);
             g.RotateTransform((float)(11 * Math.Sin(age * 4)));
             float size = (float)(0.84 + 0.33 * age);
             g.ScaleTransform(size, size);
-            g.DrawString("z", font, shadow, 1, 1);
-            g.DrawString("z", font, ink, 0, 0);
+            g.TranslateTransform(1, 1);
+            g.DrawLines(ink, letter);
+            g.TranslateTransform(-1, -1);
+            ink.Color = Color.FromArgb(alpha, 213, 227, 255);
+            g.DrawLines(ink, letter);
             g.Restore(state);
         }
     }

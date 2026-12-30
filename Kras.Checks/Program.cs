@@ -102,9 +102,30 @@ using var effects = new Bitmap(540, 338);
 using var overlay = Graphics.FromImage(effects);
 using var flame = new FlameEffect();
 overlay.SmoothingMode = SmoothingMode.AntiAlias;
+overlay.PixelOffsetMode = PixelOffsetMode.Half;
+overlay.InterpolationMode = InterpolationMode.HighQualityBilinear;
 overlay.TranslateTransform(174, 76);
+// The ordinary 24 Hz sweep misses the last few milliseconds of the worm's disappearance.
+foreach (float scale in new[] { 0.7f, 1f, 1.3f })
+foreach (int side in new[] { -1, 1 })
+{
+    var worm = new Performance(Act.Worm, 0, side, true);
+    var state = overlay.Save();
+    overlay.ResetTransform();
+    overlay.ScaleTransform(scale, scale);
+    overlay.TranslateTransform(174, 76);
+    worm.DrawEffect(overlay, 3.637859265780011, flame);
+    for (int i = 0; i <= 400; i++)
+        worm.DrawEffect(overlay, 3.60 + i * 0.0001, flame);
+    overlay.Restore(state);
+}
 var nap = new Performance(Act.Doze, 0, 1, true);
 Check(double.IsPositiveInfinity(nap.Duration), "An idle nap should wait for input");
+Check(!nap.IsSleeping(0) && nap.IsSleeping(3600), "Idle sleep cadence");
+var manualNap = new Performance(Act.Doze, 0, 1, false);
+Check(!manualNap.IsSleeping(manualNap.Duration - 0.1), "Restore wake cadence");
+for (int direction = 0; direction < 16; direction++)
+    Render(new PetFrame(new Pose(0, 0, direction)), 1);
 foreach (double time in new[] { 0.1, 0.48, 1.21, 86.0 })
 {
     var waking = Performance.WakeFrom(nap, time);
@@ -154,10 +175,12 @@ foreach (int side in new[] { -1, 1 })
             overlay.Clear(Color.Transparent);
             scene.DrawEffect(overlay, t, flame);
             overlay.Flush();
-            for (int x = 0; x < effects.Width; x++)
-                Check(effects.GetPixel(x, 0).A == 0 && effects.GetPixel(x, effects.Height - 1).A == 0, "Effect clipped vertically");
-            for (int y = 0; y < effects.Height; y++)
-                Check(effects.GetPixel(0, y).A == 0 && effects.GetPixel(effects.Width - 1, y).A == 0, "Effect clipped horizontally");
+            var region = scene.OverlayBounds ?? new Rectangle(-174, -76, 540, 338);
+            region.Offset(174, 76);
+            for (int x = region.Left; x < region.Right; x++)
+                Check(effects.GetPixel(x, region.Top).A == 0 && effects.GetPixel(x, region.Bottom - 1).A == 0, "Effect clipped vertically");
+            for (int y = region.Top; y < region.Bottom; y++)
+                Check(effects.GetPixel(region.Left, y).A == 0 && effects.GetPixel(region.Right - 1, y).A == 0, "Effect clipped horizontally");
         }
         catch (Exception error)
         {

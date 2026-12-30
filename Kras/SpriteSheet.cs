@@ -34,9 +34,10 @@ internal sealed class SpriteSheet : IDisposable
     public static readonly Point Feet = new(96, 201);
     public static readonly Size ShadowSize = new(136, 24);
     private static readonly Rectangle CellBounds = new(Point.Empty, Size);
-    private static readonly int[] Columns = [6, 8, 8, 4, 5, 8, 6, 6, 6, 8, 8];
+    // Keep only poses drawn whole. Parts used by the articulated poses are cut once below.
+    private static readonly int[] Columns = [5, 0, 0, 0, 0, 7, 0, 6, 0, 8, 8];
     private readonly Bitmap[][] frames;
-    private readonly Bitmap[] nearGaze;
+    private readonly Bitmap?[] nearGaze = new Bitmap?[16];
     private readonly FrontSprite front;
     private readonly SideSprite side;
 
@@ -45,25 +46,28 @@ internal sealed class SpriteSheet : IDisposable
         using var stream = Resource("Kras.SpriteSheet");
         using var png = new Bitmap(stream);
         // Decode the sheet once. Cloning regions directly from a PNG may re-decode it for each pose.
-        using var sheet = new Bitmap(png.Width, png.Height, PixelFormat.Format32bppArgb);
+        using var sheet = new Bitmap(png.Width, png.Height, PixelFormat.Format32bppPArgb);
         using (var g = Graphics.FromImage(sheet)) g.DrawImageUnscaled(png, Point.Empty);
+        Bitmap Cell(int row, int column) =>
+            sheet.Clone(new Rectangle(column * Width, row * Height, Width, Height), PixelFormat.Format32bppPArgb);
         frames = Columns.Select((count, row) => Enumerable.Range(0, count)
-            .Select(column => sheet.Clone(new Rectangle(column * Width, row * Height, Width, Height),
-                PixelFormat.Format32bppArgb)).ToArray()).ToArray();
+            .Select(column => Cell(row, column)).ToArray()).ToArray();
 
-        // For nearby targets, shift the pupils a few pixels inside the original iris artwork.
-        nearGaze = Enumerable.Range(0, 16).Select(direction =>
-        {
-            var frame = (Bitmap)frames[0][0].Clone();
-            var angle = direction * Math.PI / 8;
-            float dx = (float)(2.4 * Math.Sin(angle)), dy = (float)(-2.4 * Math.Cos(angle));
-            ShiftPupil(frames[0][0], frame, new Point(77, 75), 10, dx, dy);
-            ShiftPupil(frames[0][0], frame, new Point(120, 65), 8, dx, dy);
-            return frame;
-        }).ToArray();
+        using var wave = Cell(3, 2);
+        using var smile = Cell(8, 5);
+        using var step = Cell(1, 0);
+        front = new FrontSprite(frames, wave, smile);
+        side = new SideSprite(step);
+    }
 
-        front = new FrontSprite(frames);
-        side = new SideSprite(frames[1][0]);
+    private Bitmap NearGaze(int direction)
+    {
+        var frame = (Bitmap)frames[0][0].Clone();
+        var angle = direction * Math.PI / 8;
+        float dx = (float)(2.4 * Math.Sin(angle)), dy = (float)(-2.4 * Math.Cos(angle));
+        ShiftPupil(frames[0][0], frame, new Point(77, 75), 10, dx, dy);
+        ShiftPupil(frames[0][0], frame, new Point(120, 65), 8, dx, dy);
+        return frame;
     }
 
     public static Stream Resource(string name) =>
@@ -71,7 +75,7 @@ internal sealed class SpriteSheet : IDisposable
         ?? throw new InvalidOperationException($"Missing application resource {name}.");
 
     public Bitmap Frame(Pose pose) => pose.EyeDirection >= 0
-        ? nearGaze[pose.EyeDirection]
+        ? nearGaze[pose.EyeDirection] ??= NearGaze(pose.EyeDirection)
         : frames[pose.Row][pose.Column];
 
     public void Draw(Graphics graphics, PetFrame frame)
@@ -104,7 +108,7 @@ internal sealed class SpriteSheet : IDisposable
     public static PointF BodyPoint(PetFrame frame, PointF point)
     {
         using var transform = BodyTransform(frame);
-        PointF[] points = [point];
+        Span<PointF> points = stackalloc PointF[] { point };
         transform.TransformPoints(points);
         return points[0];
     }
@@ -156,7 +160,8 @@ internal sealed class SpriteSheet : IDisposable
     {
         front.Dispose();
         side.Dispose();
-        foreach (var frame in frames.SelectMany(row => row).Concat(nearGaze))
-            frame.Dispose();
+        foreach (var row in frames)
+            foreach (var frame in row) frame.Dispose();
+        foreach (var frame in nearGaze) frame?.Dispose();
     }
 }

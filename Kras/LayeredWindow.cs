@@ -12,13 +12,13 @@ internal sealed class LayeredWindow : NativeWindow, IDisposable
     private const int ToolWindow = 0x00000080, Layered = 0x00080000, NoActivate = 0x08000000;
     private const int MouseActivate = 0x0021, LeftDown = 0x0201, LeftUp = 0x0202;
     private const int RightUp = 0x0205, CaptureChanged = 0x0215, RawInput = 0x00ff;
-    private const uint InputSink = 0x0100, ReadRawInput = 0x10000003;
+    private const uint InputSink = 0x0100, RemoveInput = 0x0001, ReadRawInput = 0x10000003;
     private const ushort AbsoluteMotion = 0x0001;
 
     private readonly IntPtr dc, dib, originalBitmap;
     private readonly Bitmap bitmap;
     private readonly Graphics canvas;
-    private bool visible;
+    private bool visible, observingMouse;
 
     public event Action? Grabbed;
     public event Action? Released;
@@ -61,17 +61,26 @@ internal sealed class LayeredWindow : NativeWindow, IDisposable
         }
     }
 
-    public void ObserveMouseMotion()
+    public void ObserveMouseMotion(bool enable)
     {
-        var mouse = new Native.RawInputDevice { UsagePage = 1, Usage = 2, Flags = InputSink, Target = Handle };
-        Native.RegisterRawInputDevices(ref mouse, 1, (uint)Marshal.SizeOf<Native.RawInputDevice>());
+        if (enable == observingMouse) return;
+        var mouse = new Native.RawInputDevice
+        {
+            UsagePage = 1, Usage = 2, Flags = enable ? InputSink : RemoveInput, Target = enable ? Handle : IntPtr.Zero
+        };
+        if (Native.RegisterRawInputDevices(ref mouse, 1, (uint)Marshal.SizeOf<Native.RawInputDevice>()))
+            observingMouse = enable;
     }
 
     public void Paint(Point position, Size dimensions, Action<Graphics> draw)
     {
-        canvas.Clear(Color.Transparent);
         var state = canvas.Save();
-        try { draw(canvas); }
+        try
+        {
+            canvas.SetClip(new Rectangle(Point.Empty, dimensions));
+            canvas.Clear(Color.Transparent);
+            draw(canvas);
+        }
         finally { canvas.Restore(state); }
         canvas.Flush(FlushIntention.Sync);
 
@@ -133,6 +142,7 @@ internal sealed class LayeredWindow : NativeWindow, IDisposable
 
     public void Dispose()
     {
+        ObserveMouseMotion(false);
         canvas?.Dispose();
         bitmap?.Dispose();
         if (originalBitmap != IntPtr.Zero && originalBitmap != new IntPtr(-1))

@@ -14,7 +14,7 @@ internal sealed class FrontSprite : IDisposable
     private readonly Dictionary<Pose, SpritePart> heads = new();
     private readonly Bitmap closed;
 
-    public FrontSprite(Bitmap[][] frames)
+    public FrontSprite(Bitmap[][] frames, Bitmap wave, Bitmap smile)
     {
         var rest = frames[0][0];
         closed = frames[0][3];
@@ -24,17 +24,17 @@ internal sealed class FrontSprite : IDisposable
         folded = SpritePart.Cut(rest, [new(125, 118), new(141, 116), new(163, 140), new(160, 181),
             new(137, 179), new(131, 164), new(129, 143), new(125, 135)]);
         // The outstretched primary feathers come from the original wave.
-        fan = SpritePart.Cut(frames[3][2], [new(120, 97), new(132, 66), new(151, 54), new(170, 72),
+        fan = SpritePart.Cut(wave, [new(120, 97), new(132, 66), new(151, 54), new(170, 72),
             new(169, 138), new(131, 138), new(121, 127)]);
         foot = rest.Clone(new Rectangle(95, 188, 28, 16), PixelFormat.Format32bppPArgb);
         button = rest.Clone(new Rectangle(125, 122, 13, 13), PixelFormat.Format32bppPArgb);
         for (int i = 0; i <= 4; i++) AddHead(new Pose(0, i), 125);
-        AddHead(new Pose(8, 5), 130);
+        AddHead(new Pose(8, 5), 130, smile);
         AddHead(SpriteSheet.FlightPose(1), 122);
         AddHead(SpriteSheet.FlightPose(-1), 127);
 
-        void AddHead(Pose pose, int bottom) =>
-            heads.Add(pose, SpritePart.Cut(frames[pose.Row][pose.Column],
+        void AddHead(Pose pose, int bottom, Bitmap? source = null) =>
+            heads.Add(pose, SpritePart.Cut(source ?? frames[pose.Row][pose.Column],
                 [new(16, 0), new(175, 0), new(175, 92), new(137, bottom - 18),
                  new(133, bottom - 7), new(116, bottom - 1), new(91, bottom + 1),
                  new(69, bottom - 3), new(55, bottom - 10), new(50, bottom - 23), new(16, 93)]));
@@ -78,7 +78,7 @@ internal sealed class FrontSprite : IDisposable
         if (frame.Front is { } pose)
         {
             using var m = HeadTransform(pose);
-            PointF[] points = [p];
+            Span<PointF> points = stackalloc PointF[] { p };
             m.TransformPoints(points);
             p = points[0];
         }
@@ -128,7 +128,7 @@ internal sealed class FrontSprite : IDisposable
         float angle = side < 0 ? pose.Left : pose.Right;
         using var root = WingTransform(side, angle);
         using var elbow = FanTransform(angle);
-        PointF[] tip = [new(149, 62)];
+        Span<PointF> tip = stackalloc PointF[] { new(149, 62) };
         elbow.TransformPoints(tip);
         root.TransformPoints(tip);
         return SpriteSheet.BodyPoint(frame, tip[0]);

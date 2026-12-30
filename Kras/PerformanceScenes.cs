@@ -114,15 +114,19 @@ internal sealed partial class Performance
         }
         if (t < 1.78 || t >= 3.64) return;
 
-        var mouth = Mouth(Frame(t));
-        float x0 = mouth.X, y0 = mouth.Y + 3;
-        double detach = Smooth((t - 2.03) / 0.48);
         double pickup = Smooth((t - 1.78) / 0.16);
         double eaten = 0.32 * Smooth((t - 2.94) / 0.25) + 0.68 * Smooth((t - 3.30) / 0.34);
         float length = (float)(pickup * (1 - eaten));
+        // GDI+ can reject DrawCurve when all 17 control points round to the same pixel.
+        // Skip the subpixel tail, including at the smallest supported scale (70%).
+        if (43 * length * 0.7f < 1) return;
+
+        var mouth = Mouth(Frame(t));
+        float x0 = mouth.X, y0 = mouth.Y + 3;
+        double detach = Smooth((t - 2.03) / 0.48);
         float tailX = (float)((holeX - x0) * (1 - detach) + Facing * (14 + 10 * Math.Sin((t - 2.2) * 9)) * detach * length);
         float tailY = (float)((holeY - y0) * (1 - detach) + 43 * detach * length);
-        var points = new PointF[17];
+        Span<PointF> points = stackalloc PointF[17];
         for (int i = 0; i < points.Length; i++)
         {
             float p = i / (float)(points.Length - 1);
@@ -130,7 +134,7 @@ internal sealed partial class Performance
             points[i] = new(x0 + tailX * p + wave * Facing,
                 y0 + tailY * p + (float)((7 + 7 * detach) * Math.Sin(p * Math.PI) * length));
         }
-        float width = Math.Max(0.35f, 6.6f * (float)Math.Sqrt(pickup * (1 - eaten)));
+        float width = 6.6f * MathF.Sqrt(length);
         using var edge = new Pen(Color.FromArgb(229, 98, 36, 54), width + 1.3f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
         using var pink = new Pen(Color.FromArgb(255, 238, 129, 121), width) { StartCap = LineCap.Round, EndCap = LineCap.Round };
         using var highlight = new Pen(Color.FromArgb(193, 255, 199, 157), Math.Max(0.4f, width * 0.26f));
